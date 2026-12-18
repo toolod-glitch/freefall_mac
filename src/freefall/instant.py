@@ -57,6 +57,9 @@ _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
+# Outskill fix (18 Dec 2026): the verbs that open a web address, and the words
+# speech puts before one ("open the website play2048.co").
+_OPEN_LINK = re.compile(r"(open|go\s+to|visit)\s+(?:(?:the\s+)?(?:web\s?site|site|web\s?page|page)\s+)?(.+)", re.I)
 _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
@@ -176,6 +179,7 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    steps: tuple[tuple[str, ...], ...] = ()  # Outskill fix: press: separate presses in order ("left down left up")
 
 
 def _quoted(s: str) -> str | None:
@@ -185,6 +189,124 @@ def _quoted(s: str) -> str | None:
     if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
         return s[1:-1]
     return None
+
+
+# Outskill fix (18 Dec 2026): "left, down, left, up" (OpenAI's 2048 demo) is
+# four moves, not one chord. Arrow words alone (or after "press") separated by
+# spaces, commas, "and" or "then" become separate presses, in order.
+ARROW_WORDS = {"left": "left", "right": "right", "up": "up", "down": "down"}
+MAX_ARROW_STEPS = 30
+
+
+# Outskill fix (18 Dec 2026): web addresses as speech-to-text writes them.
+# Parakeet glues the verb on ("open play2048 dot co" -> "OpenPlay2048.co");
+# other recognizers spell the address out ("play 2048 dot co", "play two
+# thousand forty eight dot co"). Each reading counts only when it is an https
+# link to a host with a real top-level domain; anything else goes to the
+# planner as before.
+_SMALL = {
+    w: n
+    for n, w in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+        "sixteen seventeen eighteen nineteen".split()
+    )
+}
+_TENS = {w: 10 * n for n, w in enumerate("_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()) if n > 1}
+_SCALE = {"hundred": 100, "thousand": 1000}
+# Sites whose own name starts with "open": a glued "OpenAI.com" stays openai.com.
+_OPEN_SITES = frozenset(
+    "openai opentable openstreetmap opensea openrouter opensubtitles opendoor opentext openlibrary "
+    "openweathermap openvpn openssl openstack opencollective openart openreview openbsd openwrt".split()
+)
+_HOST_WORD = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*", re.I)
+# "twenty forty eight dot co" is how people say the 2048 game's address (the
+# one in OpenAI's Skydive demo); 2048.co itself has no web server (checked
+# 18 Dec 2026), so the spoken address opens the game.
+_SAID_FOR = {"https://2048.co": "https://play2048.co"}
+# Words a dictated address does not join: a sentence, or a misheard number.
+_NOT_HOST_WORDS = frozenset("the a an and to of for in on at with website site page".split())
+
+
+def _number_words(words: list[str]) -> str | None:
+    """["two", "thousand", "forty", "eight"] -> "2048"; ["twenty", "forty", "eight"] -> "2048"
+    (said like a year); None when they are not all number words."""
+    if not words or any(w not in _SMALL and w not in _TENS and w not in _SCALE for w in words):
+        return None
+    groups, total, cur = [], 0, 0
+    for w in words:
+        if w in _SCALE:
+            cur = max(cur, 1) * _SCALE[w]
+            if _SCALE[w] == 1000:
+                total, cur = total + cur, 0
+        elif w in _TENS:
+            if cur % 100 >= 10 or (cur % 100 and cur < 100):  # "twenty forty": a new group
+                groups.append(total + cur)
+                total, cur = 0, 0
+            cur += _TENS[w]
+        else:
+            if cur % 10 or (cur % 100 >= 10 and cur % 100 < 20) or (cur and cur % 100 == 0 and cur < 100):
+                groups.append(total + cur)
+                total, cur = 0, 0
+            cur += _SMALL[w]
+    groups.append(total + cur)
+    return "".join(str(g) for g in groups)
+
+
+def _spoken_link(rest: str) -> str | None:
+    """"play 2048 dot co" / "play two thousand forty eight dot co" / "play 2048.co" -> https://play2048.co."""
+    if len(rest) > 120:  # an address is short; long pasted text never pays for this
+        return None
+    toks = rest.strip().rstrip("!?").removesuffix(".").split()  # single spaces: the regexes stay linear
+    said_dot = any(w.lower() == "dot" for w in toks[1:-1])
+    t = re.sub(r" dot ", ".", " ".join(toks), flags=re.I)
+    if "." not in t or (" " not in t.split(".", 1)[0].strip() and not said_dot):
+        return None
+    name, suffix = t.split(".", 1)
+    suffix = suffix.strip().lower()
+    words = name.lower().replace("-", " ").split()
+    if not 1 <= len(words) <= 8 or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*(?:/\S*)?", suffix):
+        return None
+    parts, run = [], []
+    for w in words + [""]:
+        if w and (w in _SMALL or w in _TENS or w in _SCALE):
+            run.append(w)
+            continue
+        if run:
+            parts.append(_number_words(run) or "".join(run))
+            run = []
+        if w:
+            if not _HOST_WORD.fullmatch(w) or w in _NOT_HOST_WORDS:
+                return None
+            parts.append(w)
+    # Joining words is a guess: only for a spoken "dot" or a number in the
+    # name ("Open play and.co", a misheard 2048, stays with the planner).
+    if not said_dot and not any(c.isdigit() for c in "".join(parts)):
+        return None
+    link = instant_link("".join(parts) + "." + suffix)
+    return _SAID_FOR.get(link, link) if link and link.startswith("https://") else None
+
+
+def _glued_open(request: str) -> str | None:
+    """"OpenPlay2048.co" -> https://play2048.co. A site whose own name starts
+    with "open" (openai.com) keeps it; the rest of the word must be a real
+    address of 3 letters or more before its first dot."""
+    m = re.fullmatch(r"(open)([a-z0-9]\S*?)\.?", request.strip().rstrip("!?"), re.I)
+    if not m or "." not in m[2]:
+        return None
+    whole = (m[1] + m[2]).lower()
+    rest = m[2] if whole.split(".", 1)[0] not in _OPEN_SITES else whole
+    if len(rest.split(".", 1)[0]) < 3:
+        return None
+    host, sep, path = rest.partition("/")
+    link = instant_link(host.lower() + sep + path)
+    return link if link and link.startswith("https://") else None
+
+
+def _arrow_steps(text: str) -> tuple[tuple[str, ...], ...] | None:
+    words = [w for w in re.split(r"[\s,;]+", text.lower().strip(" .!")) if w and w not in ("and", "then", "arrow")]
+    if not words or len(words) > MAX_ARROW_STEPS or any(w not in ARROW_WORDS for w in words):
+        return None
+    return tuple((ARROW_WORDS[w],) for w in words)
 
 
 def match(
@@ -211,8 +333,13 @@ def match(
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
-    if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
-        rest = match_open[1]
+    # Outskill fix (18 Dec 2026): speech-to-text writes "Go to play2048.co" and
+    # "Open the website play2048.co". "go to", "visit" and a leading "the
+    # website" / "the site" open the address only when it is one (never an
+    # app name: those verbs fall through to the planner otherwise).
+    if match_open := re.fullmatch(_OPEN_LINK, request):
+        rest = match_open[2]
+        web_only = match_open[1].lower() != "open"
         quoted = _quoted(rest)
         if quoted is not None or not any(c.isspace() for c in rest):
             link = instant_link(quoted or rest)
@@ -233,12 +360,20 @@ def match(
                 retry = instant_link(rest[:-1])
                 if retry is not None and retry.startswith("https://"):
                     link = retry
-            if link:
-                return Intent("open", text=link)
+            if link and (not web_only or link.lower().startswith(("https://", "http://"))):
+                return Intent("open", text=_SAID_FOR.get(link, link))
+        # Outskill fix (18 Dec 2026): a dictated address ("play 2048 dot co",
+        # "play two thousand forty eight dot co"), only when it reads as one.
+        if quoted is None and (spoken := _spoken_link(rest)):
+            return Intent("open", text=spoken)
+    elif glued := _glued_open(request):  # Outskill fix: "OpenPlay2048.co"
+        return Intent("open", text=glued)
     s = request.replace("’", "'").rstrip(" .!").strip()
     if not s:
         return None
     low = s.lower()
+    if (arrows := _arrow_steps(low)) is not None:  # Outskill fix: "left, down, left, up"
+        return Intent("press", keys=arrows[0], steps=arrows)
     # Split the verb on any whitespace run, not just a literal space: pasted
     # or dictated text may carry a tab or nonbreaking space after the verb
     # ("press\tcmd+t"), which must not send the command to the model (#422).
@@ -338,6 +473,8 @@ def match(
         return Intent("press", keys=(shortcut, "=") if m.group(1) == "in" else (shortcut, "-"))
 
     if verb == "press" and rest:
+        if "+" not in rest and (arrows := _arrow_steps(rest)) is not None and len(arrows) > 1:
+            return Intent("press", keys=arrows[0], steps=arrows)  # Outskill fix: separate presses
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
         chord = re.sub(r"\s(key|keys)$", "", chord, flags=re.I).strip()
         words = chord.replace("+", " ").split()
@@ -394,6 +531,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
+        if intent.steps:  # Outskill fix: separate presses, in order
+            return ["press " + "+".join(step) for step in intent.steps]
         return ["press " + "+".join(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]

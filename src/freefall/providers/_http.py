@@ -32,6 +32,17 @@ def timeout_for(url: str) -> httpx.Timeout:
 
 USER_AGENT = "freefall/0.1"
 
+# Outskill fix (18 Dec 2026): how long an idle pooled connection is kept for the next request. httpx's
+# default is 5 s, so the first step of a task typed or spoken more than 5 s after the last request paid
+# DNS + TCP + TLS again (measured 17 Dec 2026: ~0.1-0.2 s on Anthropic and NVIDIA; the same again before
+# a cloud speech-to-text request). 60 s keeps the connection across a user's pause between tasks; it
+# stays below the usual server idle timeouts (60-75 s; both servers kept an idle connection 45 s in the
+# measurement), and a connection the server closed first is replaced by httpx before it is used.
+KEEPALIVE_S = 60.0
+POOL_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=KEEPALIVE_S)
+# Outskill fix (18 Dec 2026): the most warm() waits to open a connection ahead of the first request.
+WARM_TIMEOUT = httpx.Timeout(5.0)
+
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
 # so a client from a finished loop must never be handed to the next one: the
@@ -55,11 +66,33 @@ def client(base_url: str = "") -> httpx.AsyncClient:
             timeout=timeout_for(base_url),
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
+            limits=POOL_LIMITS,  # Outskill fix (18 Dec 2026): keep the model connection 60 s, not 5 s
         )
         _clients[base_url] = (loop, c)
     else:
         c = entry[1]
     return c
+
+
+async def warm(base_url: str) -> bool:
+    """Outskill fix (18 Dec 2026): open the pooled connection to a model server ahead of the first
+    request (DNS, TCP and TLS), so the first step of a task does not pay for it. One HEAD request to
+    the base URL, with no key, no prompt and no picture: nothing is billed or counted against a rate
+    limit, and whatever status the server answers (401, 404, 405...) the connection stays in the pool.
+    A model server on this computer is skipped (no TLS to save). True when a connection was opened;
+    any failure is left for the first real request to report, as before."""
+    try:
+        target = httpx.URL(base_url)
+        if target.scheme != "https" or not target.host or _is_loopback(target.host):
+            return False
+        c = client(base_url)
+        resp = await c.head(base_url, timeout=WARM_TIMEOUT)
+        await resp.aclose()
+        return True
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return False
 
 
 async def aclose_all() -> None:

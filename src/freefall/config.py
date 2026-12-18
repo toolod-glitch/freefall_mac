@@ -31,6 +31,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
+    "nvidia": ["NVIDIA_API_KEY"],  # Outskill fix: NVIDIA API key (starts with nvapi-)
     # Optional Bearer key for authenticated Ollama-compatible gateways (stock
     # local Ollama runs without one; public #1276, #1283). Only Ollama's own
     # variable: a key meant for another OpenAI-compatible server never goes
@@ -54,6 +55,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
+    "nvidia": "https://integrate.api.nvidia.com/v1",  # Outskill fix
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
@@ -108,6 +110,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
+        "live_experimental",  # Outskill fix: picks which Live model gets the voice
         "grounder",
         # Session logs and run records: a cloned repo must not turn logging on
         # or point it into a folder it controls, where it could be committed.
@@ -179,8 +182,14 @@ def check_base_url(vendor: str, url: str) -> None:
 # Turn limits when the user has not set max_turns. Drive tasks often need
 # more than six turns: 4 of 14 real Drive runs stopped at 6 before finishing.
 # The repeat detector and Esc twice still stop a run that goes nowhere.
+# Outskill fix (18 Dec 2026): long jobs, like Skydive's. A Drive task may run
+# up to 60 turns and 600 s (was 10 turns, 120 s); the repeat detector (a
+# third try at the same actions ends the run as "stuck") stays the brake, and
+# Esc twice still stops at once. Other modes keep 6 turns and 120 s.
 DEFAULT_MAX_TURNS = 6
-DRIVE_MAX_TURNS = 10
+DRIVE_MAX_TURNS = 60
+DEFAULT_MAX_SECONDS = 120.0
+DRIVE_MAX_SECONDS = 600.0
 
 
 @dataclass
@@ -204,9 +213,18 @@ class Config:
     # run), DEFAULT_MAX_TURNS otherwise. Any other value, from the config
     # file, FREEFALL_MAX_TURNS or --max-turns, is used in every mode.
     max_turns: int = 0
-    max_seconds: float = 120.0
+    # Outskill fix (18 Dec 2026): left at DEFAULT_MAX_SECONDS, a Drive task
+    # gets DRIVE_MAX_SECONDS (seconds_for); any other value, or one the user
+    # named, is used in every mode.
+    max_seconds: float = DEFAULT_MAX_SECONDS
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # Outskill fix (18 Dec 2026): when the screen moved in the last second or so, a turn also sends
+    # up to motion_frames - 1 earlier frames (half size, oldest first, labelled with their age) so
+    # the planner sees motion: a ball's direction, a progress bar, the move a game just took. A still
+    # screen keeps one frame. 1 turns it off. Only providers that take several images per request
+    # get them (brain/motion.py); frames_per_turn above 1 replaces it.
+    motion_frames: int = 3
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
@@ -267,6 +285,18 @@ class Config:
     live_provider: str = "gemini-live:gemini-live-1"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    # Outskill fix: Live models marked experimental (live.experimental(): full
+    # duplex gemini-duplex:, which sent no tool calls in testing) start only
+    # when this is true; otherwise live.start uses the same company's fallback.
+    live_experimental: bool = False
+    # Outskill fix (18 Dec 2026): when false (the default), the user talking
+    # while the half-duplex Live model works does not cancel its running
+    # actions (Gemini Live NO_INTERRUPTION): a breath, a cough, background
+    # talk or the agent's own voice in the mic stopped tasks mid-way. A clear
+    # spoken "stop" still stops at once, a correction replaces the rest of the
+    # plan (LiveAgent), and the agent's voice is still cut off locally when the
+    # user talks. true = the old server barge-in (START_OF_ACTIVITY_INTERRUPTS).
+    live_barge_in: bool = False
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual
@@ -306,6 +336,12 @@ class Config:
     kept_local: list[str] = field(default_factory=list, repr=False, compare=False)
     # How the app's planner choice and the user's config met (`_app_provider`).
     provider_note: str = field(default="", repr=False, compare=False)
+    # Outskill fix (18 Dec 2026): set by cli.serve_notes only, when the
+    # speech-to-text the user did not pick by hand could not run (no key) and
+    # a speech model downloaded on this computer took its place. It is not
+    # the user's "keep my voice on this Mac" choice, so Live stays allowed
+    # (audio/stt.voice_stays_local).
+    stt_auto: bool = field(default=False, repr=False, compare=False)
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -358,6 +394,15 @@ class Config:
         if self.max_turns > 0:
             return self.max_turns
         return DRIVE_MAX_TURNS if mode == "drive" else DEFAULT_MAX_TURNS
+
+    def seconds_for(self, mode: str) -> float:
+        """Outskill fix (18 Dec 2026): the time limit for a run in `mode`.
+        The user's own max_seconds (a config file, FREEFALL_MAX_SECONDS, or
+        any value other than the default) wins; otherwise Drive gets
+        DRIVE_MAX_SECONDS and the other modes DEFAULT_MAX_SECONDS."""
+        if "max_seconds" in self.named or self.max_seconds != DEFAULT_MAX_SECONDS:
+            return self.max_seconds
+        return DRIVE_MAX_SECONDS if mode == "drive" else DEFAULT_MAX_SECONDS
 
     def public_dict(self) -> dict[str, Any]:
         """Config for logs. Contains env var names only, never values."""
@@ -412,7 +457,7 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
-INTERNAL_FIELDS = frozenset({"named", "kept_local", "provider_note"})
+INTERNAL_FIELDS = frozenset({"named", "kept_local", "provider_note", "stt_auto"})
 
 
 def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
@@ -606,6 +651,8 @@ def load_config(
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    if not 1 <= cfg.motion_frames <= 4:  # Outskill fix (18 Dec 2026)
+        raise ConfigError("motion_frames must be between 1 and 4 (check FREEFALL_MOTION_FRAMES or the config file)")
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(

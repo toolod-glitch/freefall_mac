@@ -6,6 +6,19 @@ import Foundation
 /// `python -I -m freefall.cli update check|download --json` and reads one
 /// JSON object. Everything here except `Runner` is pure and unit tested.
 public enum UpdateCheck {
+    // MARK: - Outskill fork
+
+    /// Outskill fix (18 Dec 2026): this is the Outskill fork of Freefall, and
+    /// the feed (src/freefall/update.py FEED_REPO) lists the official
+    /// releases, whose installer would replace the fork. So the app never
+    /// checks: no daily check, and "Check for Updates…" only says where new
+    /// versions come from. The bundle id stays ai.freefall.app, so the
+    /// permissions already granted keep working. The code path below stays as
+    /// it was (UpdateController.updatesEnabled = true in tests).
+    public static let enabled = false
+    public static let offNote = "Updates are off in this build of Freefall (the Outskill fork), so it never installs "
+        + "the official Freefall over it. New versions come from the Outskill GitHub repo."
+
     // MARK: - Versions
 
     /// MAJOR.MINOR.PATCH, nothing else (no "v", no suffix).

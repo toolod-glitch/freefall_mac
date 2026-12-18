@@ -14,6 +14,17 @@ public enum BrainLaunch {
         public let keyHint: String  // where to get a key, plain words
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
+
+        /// Outskill fix: the page named in `keyHint` ("aistudio.google.com/apikey"),
+        /// as an https link, so onboarding and Settings can open it in one click.
+        /// nil when the hint names no page (Local, the ChatGPT plan, Demo).
+        public var keyPage: URL? {
+            guard keyAccount != nil else { return nil }
+            let words = keyHint.split(whereSeparator: { $0 == " " || $0 == "(" || $0 == ")" })
+            guard let page = words.first(where: { $0.contains(".") && !$0.hasSuffix(".") && !$0.contains(":") })
+            else { return nil }
+            return URL(string: "https://" + page)
+        }
     }
 
     /// What a change of provider, model or key does to a running setup.
@@ -40,17 +51,38 @@ public enum BrainLaunch {
         return requested
     }
 
+    /// Outskill fix (17 Dec 2026): a session that runs as a dry run says so
+    /// wherever the mode shows (menu bar, popover, right-click menu), so a
+    /// task that "works" while nothing moves on screen is never a surprise.
+    /// The scripted model's lock above stays: it still never sends input.
+    public static let practiceForced = "Practice mode — nothing is clicked. Pick a real model to act."
+    public static let practiceChosen = "Practice mode — nothing is clicked. Pick Background or Drive to act."
+
+    /// The practice line for this setup, nil when the session can act.
+    public static func practiceNotice(requested: InputMode, provider name: String, driveConsent: Bool) -> String? {
+        guard effectiveMode(requested: requested, provider: name, driveConsent: driveConsent) == .dryRun else { return nil }
+        return provider(named: name).scripted ? practiceForced : practiceChosen
+    }
+
     public static let providers: [Provider] = [
+        // Outskill fix: key hints name the exact page and the key's first letters.
         Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
-                 defaultModel: "anthropic/claude-haiku-5.5", keyHint: "One key for many models: openrouter.ai/keys"),
+                 defaultModel: "anthropic/claude-haiku-5.5",
+                 keyHint: "One key for many models: openrouter.ai/keys (starts with sk-or-)"),
         Provider(name: "OpenAI", vendor: "openai", keyAccount: "OPENAI_API_KEY",
                  defaultModel: "gpt-6-luna", keyHint: "platform.openai.com/api-keys"),
         Provider(name: "Anthropic", vendor: "anthropic", keyAccount: "ANTHROPIC_API_KEY",
                  defaultModel: "claude-haiku-5-5", keyHint: "console.anthropic.com/settings/keys"),
         Provider(name: "Gemini", vendor: "gemini", keyAccount: "GEMINI_API_KEY",
-                 defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
+                 defaultModel: "gemini-3.1-flash-lite", keyHint: "Free key: aistudio.google.com/apikey (starts with AIza)"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        // Outskill fix: NVIDIA's API (build.nvidia.com), with a free key. The
+        // brain runs it as `nvidia:<model>` (thinking off, Nemotron's 0-1000
+        // grid) and reads the key from NVIDIA_API_KEY.
+        Provider(name: "NVIDIA", vendor: "nvidia", keyAccount: "NVIDIA_API_KEY",
+                 defaultModel: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                 keyHint: "Free key: build.nvidia.com (starts with nvapi-)"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -211,6 +243,7 @@ public enum BrainLaunch {
         (#"\bsk-[A-Za-z0-9_\-]{8,}"#, "[redacted]", false),
         (#"\bgsk_[A-Za-z0-9]{16,}"#, "[redacted]", false),
         (#"\bxai-[A-Za-z0-9]{16,}"#, "[redacted]", false),
+        (#"\bnvapi-[A-Za-z0-9_\-]{16,}"#, "[redacted]", false),  // Outskill fix: NVIDIA keys
         (#"\bxox[abposr]-[A-Za-z0-9\-]{8,}"#, "[redacted]", false),
         (#"\bvck_[A-Za-z0-9_\-]{16,}"#, "[redacted]", false),
         (#"\bAIza[0-9A-Za-z_\-]{30,}"#, "[redacted]", false),

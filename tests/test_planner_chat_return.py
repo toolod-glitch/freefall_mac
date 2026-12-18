@@ -126,9 +126,13 @@ def test_return_with_unknown_focus_still_asks(monkeypatch):
     assert "press return" not in ran
 
 
-def test_a_send_word_in_the_task_still_makes_the_offline_check_ask_at_the_click(monkeypatch):
+def test_a_send_word_in_the_task_still_makes_the_offline_check_ask_before_the_send(monkeypatch):
+    # Outskill fix: the offline check scores a line with a known target on the line and its target,
+    # not the task, so the click into the "Message" box and the typing run; the Return, which may
+    # send, still reads the task and asks, and never runs unconfirmed (it asked at the click before).
     ran, asked = run(monkeypatch, [MESSAGE, SEND], CLICK_THEN_RETURN, task="Reply to Bob: on my way", decider="local")
-    assert asked == [(0, "click 20 78")] and ran == []
+    assert asked == [(2, "press return")]
+    assert ran == ["click 20 78", 'type "on my way"']
 
 
 @pytest.mark.parametrize(

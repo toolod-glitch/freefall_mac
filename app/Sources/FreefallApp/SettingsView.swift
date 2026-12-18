@@ -64,14 +64,20 @@ struct SettingsView: View {
             }
         }
         .tint(P.canopy)
-        .frame(width: 700, height: 520)
+        // Outskill fix: resizable window with a working zoom button (AppWindows); opens at 700 x 520.
+        .frame(minWidth: Self.size.width, idealWidth: Self.size.width, maxWidth: .infinity,
+               minHeight: Self.size.height, idealHeight: Self.size.height, maxHeight: .infinity)
     }
+
+    /// Outskill fix: the size the resizable Settings window opens at, and its smallest.
+    static let size = CGSize(width: 700, height: 520)
 
     var general: some View {
         Form {
+            skydiveSection
             Section(header: FormHeader("Behaviour")) {
                 LabeledContent("Input mode") {
-                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
+                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent, pick: state.pickMode).frame(width: 320)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
@@ -82,7 +88,8 @@ struct SettingsView: View {
                             .accessibilityLabel("Speed")
                         Text("Fast").font(T.caption).foregroundStyle(P.ink3)
                     }
-                    Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Careful waits for the screen to settle after every step. Fast waits at most 0.6 s after a click.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
@@ -118,6 +125,25 @@ struct SettingsView: View {
                         .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
                 }
             }
+        }
+    }
+
+    /// Outskill fix (18 Dec 2026): Skydive mode, one switch (AppState+Skydive.swift).
+    var skydiveSection: some View {
+        Section(header: FormHeader("Skydive mode")) {
+            Toggle(isOn: Binding(get: { state.skydiveMode }, set: { state.setSkydiveMode($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Skydive mode")
+                    Text("Talk freely while it watches and acts: Live voice (Gemini Live), Drive mode once you allow it, spoken replies, and the companion on screen. \(SkydiveMode.liveShortcut.display) turns Live on or off from any app.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            .accessibilityHint("Turns Live voice, Drive mode, spoken replies and the companion on or off together.")
+            Text(state.skydiveSummary).font(T.callout)
+                .foregroundStyle(state.skydiveMode && !state.skydivePlan.notes.isEmpty ? P.cutaway : P.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+            // Outskill fix (18 Dec 2026): push to talk with no OpenAI key, in one click.
+            if state.skydiveMode { SkydiveSpeechOffer(state: state) }
         }
     }
 
@@ -232,10 +258,30 @@ struct SettingsView: View {
                     }
                 }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
+                // Outskill fix: where to get this key, one click away (NVIDIA, Gemini and OpenRouter have free tiers).
+                if let p = BrainLaunch.providers.first(where: { $0.keyAccount == keyAccount }) {
+                    HStack {
+                        Text("Where to get one: \(p.keyHint)").font(T.callout).foregroundStyle(P.ink2)
+                        Spacer()
+                        if let page = p.keyPage {
+                            Button("Get a key") { NSWorkspace.shared.open(page) }.buttonStyle(LinkButton())
+                                .accessibilityHint("Opens \(page.host ?? "the key page") in your browser")
+                        }
+                    }
+                }
                 Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
+        // Outskill fix: the key field is the selected provider's, so picking
+        // NVIDIA (or Gemini, OpenRouter) and pasting its key is one step.
+        .onAppear { followProviderKey() }
+        .onChange(of: state.provider) { _, _ in followProviderKey() }
+    }
+
+    func followProviderKey() {
+        guard let account = BrainLaunch.provider(named: state.provider).keyAccount, account != keyAccount else { return }
+        keyAccount = account
     }
 
     var safety: some View { Form { safetySection } }
@@ -281,11 +327,21 @@ struct SettingsView: View {
                 permissionRow(ControlPermission.name(), granted.accessibility) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
+                // Outskill fix: Input Monitoring (optional: Accessibility covers the takeover tap too).
+                permissionRow("Input Monitoring (optional)", CGPreflightListenEventAccess() || granted.accessibility) {
+                    PermissionsModel.open("Privacy_ListenEvent")
+                }
+                Text(OnboardingView.notListedHint).font(T.callout).foregroundStyle(P.ink2)
                 if let note = ControlPermission.note() {
                     Text(note).font(T.callout).foregroundStyle(P.ink2)
                 }
                 if let stale = InputReadiness.staleGrantNote(granted) {
                     Text(stale).font(T.callout).foregroundStyle(P.ink2)
+                    // Outskill fix: or clear the old entry here and ask again (one permission at a time).
+                    Button("Reset and ask again") {
+                        PermissionsModel.reset(granted.accessibility ? "Privacy_ScreenCapture" : "Privacy_Accessibility")
+                    }
+                    .help(PermissionReset.explanation)
                 }
                 permissionRow("Microphone", mic.status == .authorized,
                               button: mic.status == .notDetermined ? "Allow" : "Open") {
@@ -340,6 +396,9 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
+                // Outskill fix (18 Dec 2026): Live on and off from any app (Skydive mode).
+                LabeledContent("Live on / off") { Keycap(text: SkydiveMode.liveShortcut.display) }
+                if let note = state.liveShortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
                 if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
                 Text("Esc twice always stops everything and cannot be changed. Shortcuts macOS already uses (Spotlight, screenshots, app switching and others) are refused.")
                     .font(T.callout).foregroundStyle(P.ink2)
@@ -449,12 +508,18 @@ struct SettingsView: View {
                 launchNote = state.loginItem.note
             }))
             if let launchNote { Text(launchNote).font(T.callout).foregroundStyle(P.ink2) }
-            Toggle(isOn: $state.updateDaily) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Check for updates once a day")
-                    Text("Asks GitHub for a newer signed release and only tells you; nothing downloads without your OK. Off: Freefall checks only when you pick Check for Updates in the menu-bar icon's right-click menu.")
-                        .font(T.callout).foregroundStyle(P.ink2)
+            if UpdateCheck.enabled {
+                Toggle(isOn: $state.updateDaily) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Check for updates once a day")
+                        Text("Asks GitHub for a newer signed release and only tells you; nothing downloads without your OK. Off: Freefall checks only when you pick Check for Updates in the menu-bar icon's right-click menu.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
                 }
+            } else {
+                // Outskill fix (18 Dec 2026): this fork never checks the official releases.
+                LabeledContent("Updates") { Text("Off in this build").foregroundStyle(P.ink2) }
+                Text(UpdateCheck.offNote).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             }
         }
         .onAppear {

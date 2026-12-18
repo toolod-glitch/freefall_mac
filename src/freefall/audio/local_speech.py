@@ -66,13 +66,24 @@ class LocalModel:
     kind: str  # onnx-asr's model type
     variant: str  # the file name suffix onnx-asr looks for
     languages: tuple[str, ...] = ()  # must be told the language, one of these; () detects it
+    # Outskill fix (18 Dec 2026): other revisions known to serve the same files
+    # (each file is still checked against its SHA-256), tried after `revision`.
+    fallbacks: tuple[str, ...] = ()
+
+    @property
+    def revisions(self) -> tuple[str, ...]:
+        return (self.revision, *self.fallbacks)
 
 
 MODELS = {
+    # Outskill fix (18 Dec 2026): the repo's history was rewritten, so the old
+    # pin (36f28a2...) answers 404 and Download failed. 676e7dfc holds the very
+    # same four files (same sizes and SHA-256 below); later revisions are a new
+    # export this brain was not tested with.
     "parakeet:v3": LocalModel(
         "parakeet-tdt-0.6b-v3-int8",
         "istupakov/parakeet-tdt-0.6b-v3-onnx",
-        "36f28a2de19134f6ff12d6fe9da639041b92ae7f",
+        "676e7dfc730a954fba4463b3c03611ab513fa273",
         {
             "config.json": ("config.json", 131, "7bca5613d27a6afbd685bc7fed04a216e75370c5e62db1d14dbd97bbdc8b29cd"),
             "vocab.txt": ("vocab.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
@@ -89,6 +100,15 @@ MODELS = {
         },
         "nemo-conformer-tdt",
         "int8",
+        # The same two .onnx files and vocab.txt: 58ad42ca, 96a516af, 30888a17
+        # (Aug 2025). The same config.json and vocab.txt: 52f237ef, 42ca65b7.
+        fallbacks=(
+            "58ad42ca7cd6be27495249391ac7ad53db30d16e",
+            "96a516af41686ac16739edcdf3f3292d8cab5789",
+            "30888a17aa193ffcca9f8c9348bc03cee370bcc5",
+            "52f237ef8ceb35228717b31a9f689eec2b5d704b",
+            "42ca65b7119b95aaf6f38a96b16bae688da79edc",
+        ),
     ),
     # The int8 encoder invents text on CPUs without VNNI (Intel Macs), so this
     # pairs the full-precision encoder with the int8 decoder.
@@ -286,18 +306,44 @@ def install(
                         yield chunk
 
             sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
+            # Outskill fix (18 Dec 2026): the upstream repo can rewrite its
+            # history, and then the pinned revision answers 404 (the Download
+            # button failed with "HTTPStatusError" at 0 %). Every known
+            # revision that served these exact bytes is tried in turn; the
+            # SHA-256 above decides, so a replaced file is never accepted.
+            gone = wrong = 0
             try:
                 ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
-                if not ok:
-                    with client.stream(
-                        "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{remote}"
-                    ) as resp:
+                for revision in () if ok else model.revisions:
+                    url = f"https://huggingface.co/{model.repo}/resolve/{revision}/{remote}"
+                    with client.stream("GET", url) as resp:
+                        if resp.status_code == 404:
+                            gone += 1
+                            continue
                         resp.raise_for_status()
-                        ok = save(resp.iter_bytes(CHUNK))
+                        length = resp.headers.get("content-length", "")
+                        if length.isdigit() and int(length) != size:
+                            wrong += 1  # another file under this name: not downloaded at all
+                            continue
+                        if ok := save(resp.iter_bytes(CHUNK)):
+                            break
+                        wrong += 1  # the repo now has other bytes under this name
+            except httpx.HTTPStatusError as exc:
+                raise LocalSpeechError(
+                    f"Download failed (HTTP {exc.response.status_code}). Check your connection and try again."
+                ) from exc
             except httpx.HTTPError as exc:
                 raise LocalSpeechError(
                     f"Download failed ({type(exc).__name__}). Check your connection and try again."
                 ) from exc
+            if not ok and not wrong and gone:
+                instead = f"Download {DEFAULT} instead, or update Freefall." if spec != DEFAULT else "Update Freefall."
+                raise LocalSpeechError(f"Hugging Face no longer has the checked files of {spec}. {instead}")
+            if not ok and gone:
+                instead = f"Download {DEFAULT} instead, or update Freefall." if spec != DEFAULT else "Update Freefall."
+                raise LocalSpeechError(
+                    f"Hugging Face replaced the files of {spec}, so they do not match the checked version. {instead}"
+                )
             if not ok:
                 raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
             done += size

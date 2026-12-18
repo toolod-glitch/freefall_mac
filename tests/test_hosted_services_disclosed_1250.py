@@ -39,6 +39,9 @@ def env(monkeypatch, tmp_path):
         if name.startswith(("FREEFALL_", "FREEFALL_")):
             monkeypatch.delenv(name)
     monkeypatch.setattr(config_mod, "CONFIG_PATHS", [tmp_path / "none.toml"])
+    # Outskill fix (18 Dec 2026): never the real models folder (a downloaded
+    # model now becomes push to talk's speech-to-text, cli.serve_notes).
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "speech-models"))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-not-real")

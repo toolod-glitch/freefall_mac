@@ -35,6 +35,12 @@ class OpenRouterProvider(OpenAICompatibleProvider):
     # Set after OpenRouter said reasoning cannot be disabled for this model.
     reasoning_required = False
 
+    @property
+    def multi_image(self) -> bool:
+        """Outskill fix (18 Dec 2026): motion frames (brain/motion.py) only for Claude routes, the models
+        they were measured with; other OpenRouter models keep one frame."""
+        return self.model.startswith("anthropic/")
+
     def headers(self) -> dict[str, str]:
         if not self._key:
             raise ProviderError("no OpenRouter API key (set OPENROUTER_API_KEY)")

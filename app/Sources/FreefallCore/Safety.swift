@@ -200,6 +200,53 @@ public enum PointerTolerance: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// Outskill fix (18 Dec 2026): where a frame changed, cell by cell (32 x 20
+/// cells over the frame, from FrameGate's 256 x 160 grid). One bounding rect
+/// around every change (video ads left and right, a browser's tab spinner at
+/// the top) covered most of the screen, so in Drive every click on such a
+/// page was refused as stale_target, turn after turn. Kept on this Mac only:
+/// the protocol to the brain still carries the rect.
+public struct ChangeMask: Equatable, Sendable {
+    public static let cols = 32, rows = 20
+    /// The frame size, in pixels, the cells cover.
+    public var width: Int
+    public var height: Int
+    /// `cols * rows` flags, row by row; true = something changed in that cell.
+    public var cells: [Bool]
+
+    public init(width: Int, height: Int, cells: [Bool]) {
+        self.width = width
+        self.height = height
+        self.cells = cells.count == Self.cols * Self.rows ? cells : [Bool](repeating: true, count: Self.cols * Self.rows)
+    }
+
+    /// A mask with these cells (column, row) changed.
+    public init(width: Int, height: Int, changed: [(col: Int, row: Int)]) {
+        var c = [Bool](repeating: false, count: Self.cols * Self.rows)
+        for (col, row) in changed where (0..<Self.cols).contains(col) && (0..<Self.rows).contains(row) {
+            c[row * Self.cols + col] = true
+        }
+        self.init(width: width, height: height, cells: c)
+    }
+
+    public var isEmpty: Bool { !cells.contains(true) }
+
+    /// True when a changed cell overlaps the box of `radius` around the point.
+    public func touches(x: Int, y: Int, radius: Int) -> Bool {
+        guard width > 0, height > 0 else { return true }
+        let cw = Double(width) / Double(Self.cols), rh = Double(height) / Double(Self.rows)
+        let c0 = max(0, Int((Double(x - radius) / cw).rounded(.down)))
+        let c1 = min(Self.cols - 1, Int((Double(x + radius) / cw).rounded(.down)))
+        let r0 = max(0, Int((Double(y - radius) / rh).rounded(.down)))
+        let r1 = min(Self.rows - 1, Int((Double(y + radius) / rh).rounded(.down)))
+        guard c0 <= c1, r0 <= r1 else { return false }
+        for r in r0...r1 {
+            for c in c0...c1 where cells[r * Self.cols + c] { return true }
+        }
+        return false
+    }
+}
+
 /// Stale-target check (PROTOCOL.md "Ordering and freshness"): drop a command
 /// whose frame is older than `staleMs` when the screen changed since.
 public struct FrameHistory: Sendable {
@@ -207,6 +254,8 @@ public struct FrameHistory: Sendable {
         public var seq: UInt32
         public var ts: Double
         public var changedRect: [Int]?
+        /// Outskill fix (18 Dec 2026): the cells that changed (nil = only the rect is known).
+        public var changedMask: ChangeMask? = nil
     }
 
     public var staleMs: Double
@@ -218,8 +267,8 @@ public struct FrameHistory: Sendable {
         self.capacity = capacity
     }
 
-    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?) {
-        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect))
+    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?, changedMask: ChangeMask? = nil) {
+        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect, changedMask: changedMask))
         if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
     }
 
@@ -238,6 +287,12 @@ public struct FrameHistory: Sendable {
             guard let r = e.changedRect else { return true }  // unknown region: assume it changed
             if r.isEmpty { continue }  // heartbeat: nothing changed since the previous frame
             guard r.count == 4 else { return true }
+            // Outskill fix (18 Dec 2026): with the changed cells known, only a
+            // change near the target counts, not one anywhere inside the rect.
+            if let mask = e.changedMask {
+                if mask.touches(x: p.x, y: p.y, radius: radius) { return true }
+                continue
+            }
             let hit = p.x + radius >= r[0] && p.x - radius <= r[0] + r[2] && p.y + radius >= r[1] && p.y - radius <= r[1] + r[3]
             if hit { return true }
         }

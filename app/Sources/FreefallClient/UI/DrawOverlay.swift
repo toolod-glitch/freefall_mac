@@ -262,7 +262,7 @@ public final class DrawOverlayController {
 
     public func setVisibleToModel(_ on: Bool) {
         visibleToModel = on
-        panels.forEach { $0.sharingType = on ? .readOnly : .none }
+        panels.forEach { $0.sharingType = on ? .readOnly : OverlaySharing.hidden }
         publish()
     }
 
@@ -288,7 +288,7 @@ public final class DrawOverlayController {
         panels = displays.map { d in
             let p = DrawPanel(display: d, mainHeight: mainH)
             p.controller = self
-            p.sharingType = visibleToModel ? .readOnly : .none
+            p.sharingType = visibleToModel ? .readOnly : OverlaySharing.hidden  // Outskill fix (18 Dec 2026)
             p.contentView = FirstClickHostingView(rootView: DrawLayerView(store: store, bounds: OverlayGeometry.frame(of: d),
                                                                           controller: self))
             p.orderFrontRegardless()

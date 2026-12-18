@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import FreefallCore
 
 /// Cheap change detection for screen frames: a dense 256 x 160 luma sample
 /// grid per frame (one point every ~5 px of a 1280 px frame); a frame counts
@@ -14,6 +15,10 @@ public struct FrameGate {
     public static let cols = 256, rows = 160
     public var threshold: Int
     public private(set) var last: [UInt8]?
+    /// Outskill fix (18 Dec 2026): the cells behind the last reported change
+    /// (ChangeMask, 32 x 20 cells of 8 x 8 grid points); nil after a frame
+    /// that reported no change, or the first frame (all of it is new).
+    public private(set) var lastMask: ChangeMask?
 
     public init(threshold: Int = 6) { self.threshold = threshold }
 
@@ -36,16 +41,21 @@ public struct FrameGate {
     /// Feed a grid; returns nil when unchanged, else the changed rect
     /// `[x, y, w, h]` in a `width` x `height` frame.
     public mutating func feed(_ grid: [UInt8], width: Int, height: Int) -> [Int]? {
+        lastMask = nil
         guard let prev = last, prev.count == grid.count else {
             last = grid
             return [0, 0, width, height]
         }
         var minC = Int.max, minR = Int.max, maxC = -1, maxR = -1
+        var cells = [Bool](repeating: false, count: ChangeMask.cols * ChangeMask.rows)
+        let perCol = Self.cols / ChangeMask.cols, perRow = Self.rows / ChangeMask.rows
         for i in 0..<grid.count where abs(Int(grid[i]) - Int(prev[i])) > threshold {
             let r = i / Self.cols, c = i % Self.cols
             minC = min(minC, c); maxC = max(maxC, c); minR = min(minR, r); maxR = max(maxR, r)
+            cells[(r / perRow) * ChangeMask.cols + c / perCol] = true
         }
         guard maxC >= 0 else { return nil }
+        lastMask = ChangeMask(width: width, height: height, cells: cells)
         // Keep the baseline until a change is reported so successive small
         // updates can accumulate instead of disappearing into heartbeats.
         last = grid
@@ -54,5 +64,8 @@ public struct FrameGate {
         return [x, y, Int(Double(maxC + 1) * cw) - x, Int(Double(maxR + 1) * rh) - y]
     }
 
-    public mutating func reset() { last = nil }
+    public mutating func reset() {
+        last = nil
+        lastMask = nil
+    }
 }

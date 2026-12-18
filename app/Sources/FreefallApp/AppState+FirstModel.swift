@@ -21,7 +21,13 @@ extension AppState {
     func pickFirstModel(then done: @escaping () -> Void) {
         guard providerPickedForMe else { done(); return }
         let fromKeys = ModelChoice.firstWorking(keySaved: keyIsSaved, chatgpt: .unchecked, ollamaModels: [])
-        applyFirstModel(fromKeys)
+        // Outskill fix: the quick pick sees saved keys only. It may judge a
+        // keyed provider or Demo, or pick a provider no slow check could beat;
+        // Local and the ChatGPT plan wait for their own check below instead
+        // of being judged as "nothing found" (which used to mean Demo).
+        if ModelChoice.judgedByKeys(provider: provider) || !ModelChoice.mayImprove(provider: fromKeys.provider) {
+            applyFirstModel(fromKeys)
+        }
         guard ModelChoice.mayImprove(provider: provider) else { done(); return }
         // Both checks call back on the main queue; the pick runs after the second.
         var remaining = 2
@@ -51,6 +57,8 @@ extension AppState {
 
     func applyFirstModel(_ pick: (provider: String, model: String)) {
         guard pick.provider != provider || pick.model != model else { return }
+        // Outskill fix: never downgrade a working choice to the Demo model.
+        guard ModelChoice.autoPickMayReplace(current: provider, with: pick.provider) else { return }
         pickingFirstModel = true
         provider = pick.provider
         model = pick.model

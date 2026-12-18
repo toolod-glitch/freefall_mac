@@ -21,6 +21,22 @@ from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
 
 
+
+def open_line(cmd) -> str:
+    """Outskill fix (18 Dec 2026): models write `open "play2048.co"`; the app then looks for an app
+    of that name and the task stops (open_not_found). Send a bare web address with a real
+    top-level domain as an https link, exactly as the instant command does. Everything else,
+    and every other verb, goes out as the model wrote it."""
+    if getattr(cmd, "verb", None) != "open":
+        return cmd.raw
+    text = (cmd.args or {}).get("text", "")
+    from ..commands import quote
+    from ..open_links import instant_link, link_error
+    link = instant_link(text) if isinstance(text, str) and text else None
+    if link and link.startswith("https://") and link != text and not link_error(link):
+        return "open " + quote(link)
+    return cmd.raw
+
 def target(cmd, frame):
     if cmd.verb in ELEMENT_REF_VERBS:
         el = cmd.args["element"]
@@ -36,6 +52,16 @@ def target(cmd, frame):
 
 
 CLIPBOARD_NOTICE = "I copied a picture to your clipboard. It replaced what you had copied before."
+
+# Outskill fix (18 Dec 2026): the macOS client refuses a Background-mode click
+# in a Chromium browser (Chrome, Edge, Brave, Arc) when nothing at the point can
+# be pressed through Accessibility, instead of posting a click Chromium drops.
+# The planner gets a recovery hint, and the user is told once per task.
+BACKGROUND_CLICK_UNSUPPORTED = "background_click_unsupported"
+BACKGROUND_CLICK_NOTICE = (
+    "Background mode can't click that in this browser without taking your mouse. "
+    "Switch to Drive mode for clicks on this page."
+)
 
 # Windows Drive types one character per SendInput call with a 15 ms pause
 # (keys.rs TYPE_GAP_MS, public #939, #1129): 1,000 characters take about 15 s,
@@ -294,7 +320,7 @@ class WireSink(Executor):
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
         item = dict(
             cmd_id=s.cmd_id,
-            line=cmd.raw,
+            line=open_line(cmd),
             seq=frame.seq,
             frame_seq=frame.seq,
             mode=s.mode,
@@ -377,6 +403,12 @@ RECOVERY_HINTS = {
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
+    # Outskill fix (18 Dec 2026): see BACKGROUND_CLICK_UNSUPPORTED.
+    BACKGROUND_CLICK_UNSUPPORTED: "in this browser Background mode clicks only real buttons, links and text "
+    "fields, through Accessibility, never with the mouse, and there was none at that point (a canvas or a "
+    "control the page draws itself), so nothing was clicked. Do not click that spot again. If the page takes "
+    "keys, use them instead (Tab to the control, then Return or space); otherwise say that this click needs "
+    "Drive mode and ask the user to switch to Drive.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -409,6 +441,7 @@ def client_to_session(at, frame):
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
+    _bg_click_said = False  # Outskill fix (18 Dec 2026): BACKGROUND_CLICK_NOTICE, once per task
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def __init__(self, *args, **kwargs):
@@ -555,6 +588,15 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
+            if (
+                isinstance(error, str)
+                and error.split(":")[0].strip() == BACKGROUND_CLICK_UNSUPPORTED
+                and not self._bg_click_said
+            ):
+                # Outskill fix (18 Dec 2026): the user hears why the click did
+                # not happen and what to do, whatever the planner does next.
+                self._bg_click_said = True
+                await s.emit("say", text=BACKGROUND_CLICK_NOTICE)
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")

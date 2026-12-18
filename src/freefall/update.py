@@ -43,6 +43,17 @@ from urllib.parse import urljoin, urlsplit
 # The public repo the releases come from. scripts/export_public.py rewrites
 # it to the repo named by --repo-url.
 FEED_REPO = "walidboulanouar/freefall"
+# Outskill fix (18 Dec 2026): this is the Outskill fork. FEED_REPO lists the
+# official Freefall releases, whose installer would replace the fork, so the
+# built-in update check is off: check() and download() on the real feed ask
+# nothing and say where new versions come from. The code path stays testable:
+# an explicit feed, or the loopback test feed (FREEFALL_UPDATE_TEST_FEED),
+# still runs it.
+UPDATES_ENABLED = False
+FORK_UPDATES_MESSAGE = (
+    "Updates are off in this build of Freefall (the Outskill fork), so it never installs the official "
+    "Freefall over it. New versions come from the Outskill GitHub repo."
+)
 USER_AGENT = "Freefall-update-check"
 TIMEOUT = 10.0  # seconds per connect and per read
 MANIFEST_NAME = "freefall-update.json"
@@ -133,6 +144,13 @@ class Feed:
             scheme="http",
             keys_file=keys_file,
         )
+
+
+def updates_enabled(environ: dict | None = None) -> bool:
+    """Outskill fix (18 Dec 2026): whether the real feed may be asked. Off in
+    this fork; the loopback test feed (end-to-end tests) is always allowed."""
+    env = os.environ if environ is None else environ
+    return UPDATES_ENABLED or bool(env.get(TEST_FEED_ENV))
 
 
 def default_feed(environ: dict | None = None) -> Feed:
@@ -411,6 +429,18 @@ def check(
 
     Returns a JSON-able dict with `status`: available | up_to_date | no_key |
     no_build. Raises UpdateError for anything refused or failed."""
+    if feed is None and not updates_enabled():
+        # Outskill fix (18 Dec 2026): no request at all; "no_key" is the
+        # existing answer for "nothing can be verified, nothing was asked".
+        parse_version(current_version)
+        return {
+            "current": current_version,
+            "platform": platform or platform_id(),
+            "releases_url": "",
+            "status": "no_key",
+            "disabled": True,
+            "message": FORK_UPDATES_MESSAGE,
+        }
     feed = feed or default_feed()
     current = parse_version(current_version)
     platform = platform or platform_id()
@@ -470,6 +500,8 @@ def download(
     """Check again, then stream the installer into `to_dir` with the
     manifest's size as a hard cap and keep it only when its SHA-256 matches.
     Writes nothing outside `to_dir`; a failed download leaves no file."""
+    if feed is None and not updates_enabled():
+        raise UpdateError(FORK_UPDATES_MESSAGE)  # Outskill fix (18 Dec 2026): nothing asked, nothing written
     feed = feed or default_feed()
     current = parse_version(current_version)
     platform = platform or platform_id()
@@ -552,7 +584,9 @@ def cmd_update(args) -> int:
             out = download(current, args.to, args.platform, progress=report)
     except UpdateError as exc:
         # The releases page, so the app can offer "View releases".
-        out = {"status": "error", "current": current, "error": str(exc), "releases_url": Feed().releases_page}
+        # Outskill fix (18 Dec 2026): never point this fork at the official releases page.
+        releases = Feed().releases_page if updates_enabled() else ""
+        out = {"status": "error", "current": current, "error": str(exc), "releases_url": releases}
     if as_json:
         print(json.dumps(out, sort_keys=True))
     else:

@@ -66,6 +66,7 @@ class GeminiLiveBackend:
         proactive_video: bool = False,
         thinking_level: str | None = None,
         media_resolution: str | None = "MEDIA_RESOLUTION_LOW",
+        barge_in: bool = False,
     ):
         if not api_key:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
@@ -80,7 +81,18 @@ class GeminiLiveBackend:
             thinking_level=thinking_level,
             media_resolution=media_resolution,
             max_reconnects=1_000_000,
+            # Outskill fix (18 Dec 2026): START_OF_ACTIVITY_INTERRUPTS made any
+            # sound the server heard as speech (the user's "mm-hm", a cough,
+            # background talk, the agent's own voice through the speakers)
+            # interrupt the model and cancel its running tool calls
+            # (toolCallCancellation): the task stopped in the middle. With
+            # NO_INTERRUPTION the model finishes what it is doing and then
+            # hears what the user said; LiveAgent cuts its voice off locally,
+            # stops at once on a spoken "stop" and drops the rest of a plan
+            # the user corrects. Config live_barge_in = true restores the old one.
+            activity_handling="START_OF_ACTIVITY_INTERRUPTS" if barge_in else "NO_INTERRUPTION",
         )
+        self.barge_in = barge_in
         self.session: GeminiLiveSession | None = None
         self.frames_sent = 0
 
@@ -190,5 +202,6 @@ def create(model: str, config, **kw) -> GeminiLiveBackend:
         model or "gemini-live-1",
         api_key=config.api_key("gemini"),
         base_url=config.base_url("gemini") or DEFAULT_BASE_URL,
+        barge_in=getattr(config, "live_barge_in", False) is True,  # Outskill fix (18 Dec 2026)
         **kw,
     )

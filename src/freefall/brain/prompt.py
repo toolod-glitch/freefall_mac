@@ -7,6 +7,7 @@ import re
 from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
 from ..platforms import PLATFORM_NAMES, local_platform, resolve_platform
 from ..types import Frame
+from .motion import motion_note  # Outskill fix (18 Dec 2026)
 
 # Sequences in a user's note that could pass for prompt structure: code fences,
 # chat-template tokens and role tags, heading or quote markers, separator runs.
@@ -146,6 +147,18 @@ BACKGROUND_HINT = (
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
+
+# Outskill fix: see build_context().
+KEYBOARD_GAME = re.compile(r"\b(2048|tetris|snake|arrow[- ]keys?|keyboard game)\b", re.I)
+GMAIL_DRAFT = re.compile(r"\bgmail\b.*\b(write|compose|draft|new email|email to)\b|\b(write|compose|draft)\b.*\bgmail\b", re.I | re.S)
+GMAIL_DRAFT_TIP = (
+    'Tip: start a new Gmail email in one step: open "https://mail.google.com/mail/?view=cm&fs=1&to=ADDRESS&su=SUBJECT&body=BODY" '
+    "(encode spaces as %20), then make any edits. Never send without the user's confirmation."
+)
+KEYBOARD_GAME_TIP = (
+    "Tip: this is a keyboard game. Move with arrow-key presses (press left, press down, press right, press up), "
+    "not clicks: write 12 arrow-key presses per turn and no wait lines."
+)
 
 POINT_PROMPT = """
 Pointer lane (available in this session):
@@ -299,6 +312,30 @@ def system_prompt(
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 
+def _window_texts(value, out: list[str], depth: int = 0) -> list[str]:
+    """Window titles and app names in the client's frame metadata (never numbers such as bounds)."""
+    if depth > 4:
+        return out
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(v, str) and k.lower() in ("title", "name", "app", "owner", "app_name", "window_title"):
+                out.append(v)
+            elif isinstance(v, (dict, list)):
+                _window_texts(v, out, depth + 1)
+    elif isinstance(value, list):
+        for v in value[:40]:
+            _window_texts(v, out, depth + 1)
+    return out
+
+
+def _game_on_screen(frame: Frame, transcript: list[str] | None) -> bool:
+    """Outskill fix (18 Dec 2026): "play the game yourself" right after "go to 2048" does not name the
+    game, so the keyboard tip also fires when a window title or the user's recent words name one."""
+    texts = _window_texts((getattr(frame, "meta", None) or {}).get("windows"), [])
+    texts += list(transcript or [])[-6:]
+    return any(KEYBOARD_GAME.search(t) for t in texts if isinstance(t, str))
+
+
 def build_context(
     *,
     task: str,
@@ -311,6 +348,7 @@ def build_context(
     tasks_summary: str = "",
     notes: list[str] | None = None,
     transcript: list[str] | None = None,
+    recent: list[str] | None = None,
     cursor_px: tuple[int, int] | None = None,
     hints: list[str] | None = None,
     dry_run: bool = False,
@@ -319,10 +357,22 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    earlier: list[Frame] | None = None,
 ) -> str:
+    """`earlier`: Outskill fix (18 Dec 2026), the motion frames sent before `frame`, oldest first
+    (brain/motion.py); the context numbers them and says which image the coordinates are for."""
     d = frame.display
     grid = space == "norm1000"
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
+    # Outskill fix: small fast models (NVIDIA Nemotron Bolt) click tiles in 2048 unless told, next to the task,
+    # that it is played with arrow keys. Measured 17 Dec 2026 with the same tip as a per-app note: 6 correct
+    # arrow presses per turn, 4.8x the moves per second. Only added when the task names a keyboard game.
+    if not guide and (KEYBOARD_GAME.search(task) or _game_on_screen(frame, (transcript or []) + (recent or []))):
+        lines.append(KEYBOARD_GAME_TIP)
+    # Outskill fix: a new Gmail email in one step (a prefilled draft link) instead of a click per field,
+    # which saves several model calls per email. It only drafts: sending still needs the user's confirmation.
+    if not guide and GMAIL_DRAFT.search(task):
+        lines.append(GMAIL_DRAFT_TIP)
     if transcript:
         lines.append("User said (latest last): " + " | ".join(transcript[-5:]))
     if tasks_summary and tasks_summary != "none":
@@ -347,6 +397,8 @@ def build_context(
     if grid:
         screen += "; write every X Y on the 0-1000 grid"
     lines.append(screen)
+    if earlier:
+        lines.append(motion_note(earlier, frame))
     if cursor_px is not None:
         cx, cy = cursor_px
         if grid:
@@ -367,6 +419,13 @@ def build_context(
         lines.append(
             "Mode: guide. Nothing you write is executed in the app: answer, point and draw, then stop. "
             "The user does the steps."
+        )
+        # Outskill fix (18 Dec 2026): Guide showed one pointer, or none. Mark every step that is on screen.
+        lines.append(
+            "Show the whole answer on screen, not only its first step: start with clear, then after the answer "
+            "put a numbered step K X Y \"label\" badge (with keep) on every target of your steps that is visible "
+            "in the screenshot, and a box or arrow (with keep) on anything else the answer names that is visible. "
+            "When two or more of them are visible, draw two to six marks, never just one. Point at step 1 last."
         )
     elif dry_run:
         lines.append(

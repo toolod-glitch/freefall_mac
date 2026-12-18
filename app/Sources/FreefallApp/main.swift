@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var hotkey: Hotkey?
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
+    var liveHotkey: Hotkey?  // Outskill fix (18 Dec 2026): ⌃⇧L turns Live on and off
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
@@ -63,6 +64,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        watchOtherApps()  // Outskill fix (18 Dec 2026)
+        watchDemoTyping()  // Outskill (18 Dec 2026): for recordings, off unless turned on
+        state.sendFromBoxHandler = { [weak self] text in self?.sendFromBox(text) }
         // Apps a crashed or killed run asked for their accessibility tree go back first.
         try? FileManager.default.createDirectory(at: UpdateController.profile, withIntermediateDirectories: true)
         SecureFieldMask.manualStateFile = UpdateController.profile.appendingPathComponent("manual-accessibility.json")
@@ -92,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)
+            .combineLatest(state.$mode, state.$provider)  // Outskill fix: practice mode shows at once
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -109,6 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // or without a key is offered the ChatGPT plan without opening Settings.
         // A provider the user never chose is the first model that works here
         // (ModelChoice.firstWorking); the slow checks finish before connecting.
+        // Outskill fix: back from "Restart Freefall now" (permissions page):
+        // setup reopens on the page it was on, even after setup was finished.
+        state.resumeOnboardingAt = state.onboardingRelaunchStep
+        state.onboardingRelaunchStep = nil
         if !state.onboarded {
             state.pickFirstModel {}
             show("onboarding")
@@ -117,7 +126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 guard let self else { return }
                 if self.state.modelOffer != nil, self.state.chatgptSignIn == .unchecked { self.state.checkChatGPTPlan() }
                 self.state.connect()
+                self.state.skydiveLaunch()  // Outskill fix (18 Dec 2026): Live starts with Skydive mode on
             }
+            if state.resumeOnboardingAt != nil { show("onboarding") }
         }
     }
 
@@ -151,6 +162,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// window opens on that screen instead (public #1007, #854).
     func showCommandBox() {
         guard !popover.isShown else { return }
+        if let p = commandPanel, p.isMiniaturized {  // Outskill fix (18 Dec 2026): bring a minimized box back
+            p.deminiaturize(nil)
+            p.makeKeyAndOrderFront(nil)
+            return
+        }
         if let p = commandPanel, p.isVisible {  // already open, maybe because the popover did not fit
             p.makeKeyAndOrderFront(nil)
             return
@@ -227,22 +243,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// made the active app first, so typing and Esc go to the box even when
     /// it opens from a menu-bar click (or the popover fallback) while
     /// another app is in front.
-    func showCommandPanel(on screen: NSScreen? = nil) {
-        NSApp.activate(ignoringOtherApps: true)
+    func showCommandPanel(on screen: NSScreen? = nil, activate: Bool = true) {
+        if activate { NSApp.activate(ignoringOtherApps: true) }  // Outskill fix (18 Dec 2026): demo typing opens it quietly
         popover.performClose(nil)
         if let p = commandPanel, p.isVisible, screen == nil || p.screen == screen {
-            p.makeKeyAndOrderFront(nil)
+            if activate { p.makeKeyAndOrderFront(nil) } else { p.orderFrontRegardless() }
             return
         }
         commandPanel?.close()
         let screens = NSScreen.screens
         let pointer = CommandBox.visibleFrame(at: NSEvent.mouseLocation, screens: screens.map { ($0.frame, $0.visibleFrame) })
         guard let screen = screen ?? screens.first(where: { $0.visibleFrame == pointer }) ?? NSScreen.main else { return }
-        let host = NSHostingController(rootView: commandView(on: screen).background(P.surface))
+        var box = commandView(on: screen)
+        box.fillsWindow = true  // Outskill fix (18 Dec 2026): the floating box grows with its window
+        let host = NSHostingController(rootView: box.background(P.surface))
         host.sizingOptions = [.preferredContentSize]
         host.view.setFrameSize(host.preferredContentSize)  // placed from its real size, as the popover
         let p = NSPanel(contentViewController: host)
-        p.styleMask = [.titled, .closable, .fullSizeContentView]
+        // Outskill fix (18 Dec 2026): the command box can be minimized, resized and zoomed like other windows.
+        p.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         p.title = "Freefall"
         p.titleVisibility = .hidden
         p.titlebarAppearsTransparent = true
@@ -251,7 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         p.setAccessibilityLabel("Freefall command box")
-        p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
+        p.setFrameOrigin(CommandBox.cornerOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))  // Outskill fix (18 Dec 2026)
+        host.sizingOptions = [.minSize]  // Outskill fix (18 Dec 2026): opens at its size, then the user may enlarge it
         stopPanelWatch()
         let center = NotificationCenter.default
         panelWatch = [
@@ -271,7 +291,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             },
         ]
         commandPanel = p
-        p.makeKeyAndOrderFront(nil)
+        if activate { p.makeKeyAndOrderFront(nil) } else { p.orderFrontRegardless() }
+    }
+
+    // MARK: - Outskill fix (18 Dec 2026): the box stays, the keyboard goes back
+
+    /// The last app other than Freefall that was in front: where Drive's keys must go.
+    var lastOtherApp: NSRunningApplication?
+    private var otherAppWatch: NSObjectProtocol?
+
+    func watchOtherApps() {
+        let me = ProcessInfo.processInfo.processIdentifier
+        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != me { lastOtherApp = front }
+        otherAppWatch = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != me else { return }
+            MainActor.assumeIsolated { self?.lastOtherApp = app }
+        }
+    }
+
+    /// Return in the box: the popover gives way to the floating box in the top-right corner (a popover
+    /// closes as soon as another app is in front), the app you were using comes back in front, and only
+    /// then the command goes out, so its first key press reaches that app, not the box.
+    func sendFromBox(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if popover.isShown {
+            let screen = statusItem?.button?.window?.screen
+            popover.performClose(nil)
+            showCommandPanel(on: screen)
+        }
+        guard NSApp.isActive, let app = lastOtherApp, !app.isTerminated else {
+            state.ask(t)
+            return
+        }
+        NSApp.yieldActivation(to: app)
+        app.activate()
+        Task { @MainActor [weak self] in
+            for _ in 0..<30 {  // 0.6 s at most
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { break }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            self?.state.ask(t)
+        }
+    }
+
+    // MARK: - Outskill (18 Dec 2026): demo typing for screen recordings
+
+    /// Off by default. Only with `defaults write ai.freefall.app demoTyping -bool true`: a local program
+    /// posts the distributed notification "ai.freefall.demo.type" with the command as its object, and
+    /// Freefall opens its box in the top-right corner without taking the keyboard, types the command
+    /// into it letter by letter, and sends it, as if typed there. The setting is read on every
+    /// notification, so turning it off takes effect at once.
+    private var demoTypingWatch: NSObjectProtocol?
+    private var demoTimer: Timer?
+
+    func watchDemoTyping() {
+        demoTypingWatch = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("ai.freefall.demo.type"), object: nil, queue: .main
+        ) { [weak self] note in
+            guard UserDefaults.standard.bool(forKey: "demoTyping"), let text = note.object as? String else { return }
+            MainActor.assumeIsolated { self?.demoType(text) }
+        }
+    }
+
+    func demoType(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if commandPanel?.isVisible != true || commandPanel?.isMiniaturized == true {
+            commandPanel?.deminiaturize(nil)
+            showCommandPanel(on: NSScreen.main, activate: false)
+        }
+        // "/mode guide" (or drive, background, dryRun) presses that mode in the box, as a click would.
+        if t.hasPrefix("/mode "), let m = InputMode(rawValue: String(t.dropFirst(6))) {
+            state.pickMode(m)
+            return
+        }
+        demoTimer?.invalidate()
+        state.draft = ""
+        let chars = Array(t)
+        var i = 0
+        demoTimer = Timer.scheduledTimer(withTimeInterval: 0.035, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                if i < chars.count {
+                    self.state.draft.append(chars[i])
+                    i += 1
+                    return
+                }
+                timer.invalidate()
+                self.state.ask(t)  // Freefall is not in front: its keys go to the app you are using
+            }
+        }
     }
 
     func stopPanelWatch() {
@@ -285,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         hotkey = nil
         stopHotkey = nil
         openHotkey = nil
+        liveHotkey = nil
         var taken: [String] = []
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
@@ -313,6 +427,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
         state.openShortcutNote = openProblem
+        // Outskill fix (18 Dec 2026): ⌃⇧L turns Live on and off from any app
+        // (Skydive mode). Skipped when it is one of the user's own shortcuts.
+        var liveProblem = SkydiveMode.shortcutProblem(talk: c.talk, stop: c.stop, open: c.open)
+        if liveProblem == nil {
+            let live = SkydiveMode.liveShortcut
+            let l = Hotkey(id: 4, keyCode: UInt32(live.keyCode), modifiers: live.carbonModifiers,
+                           down: { [weak self] in self?.state.toggleLive() }, up: {})
+            if l.registered { liveHotkey = l } else { liveProblem = "\(live.display) is already used by another app, so it does not turn Live on or off." }
+        }
+        state.liveShortcutNote = liveProblem
         let held = systemHolds(talk)
         state.shortcutNote = !taken.isEmpty
             ? "\(taken.joined(separator: " and ")) is already used by another app. Pick another shortcut."
@@ -334,18 +458,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         b.image = StatusIcon.image(running: activity.isActive)
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
+        // Outskill fix: a dry-run session says so in the tooltip and to VoiceOver too.
+        let practice = state.practiceNotice.map { " " + $0 } ?? ""
         if state.status == .connected {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
-            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
+            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk.\(practice)"
+            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText).\(practice)")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
             b.imagePosition = .imageOnly
-            b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
-            b.setAccessibilityLabel("Freefall\(word)")
+            b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything.\(practice)"
+            b.setAccessibilityLabel("Freefall\(word)\(practice.isEmpty ? "" : "." + practice)")
         }
     }
 
@@ -356,6 +482,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
             return
         }
+        // Outskill fix (18 Dec 2026): Freefall has no Dock icon, so a minimized window was lost.
+        // A click on the menu-bar icon brings minimized windows back first.
+        if restoreMinimizedWindows() { return }
         if popover.isShown {
             popover.performClose(nil)
         } else if let p = commandPanel, p.isVisible {
@@ -365,10 +494,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// Outskill fix (18 Dec 2026): un-minimize Freefall's own windows (setup, Settings, History,
+    /// the command box). True when one came back, so the click does nothing else.
+    @discardableResult
+    func restoreMinimizedWindows() -> Bool {
+        var restored = false
+        for name in ["onboarding", "disclosure", "settings", "history"] {
+            if let w = windows[name], w.isMiniaturized {
+                w.deminiaturize(nil)
+                w.makeKeyAndOrderFront(nil)
+                restored = true
+            }
+        }
+        if let p = commandPanel, p.isMiniaturized {
+            p.deminiaturize(nil)
+            p.makeKeyAndOrderFront(nil)
+            restored = true
+        }
+        if restored { NSApp.activate(ignoringOtherApps: true) }
+        return restored
+    }
+
     /// Right-click (or Control-click) on the menu-bar icon.
     func statusMenu() -> NSMenu {
         let m = NSMenu()
         m.autoenablesItems = false
+        // Outskill fix: the right-click menu says when nothing will be clicked,
+        // with one click to the models.
+        if let practice = state.practiceNotice {
+            let line = NSMenuItem(title: practice, action: nil, keyEquivalent: "")
+            line.isEnabled = false
+            m.addItem(line)
+            if BrainLaunch.provider(named: state.provider).scripted {
+                let pick = NSMenuItem(title: "Pick a Real Model…", action: #selector(openSettingsWindow), keyEquivalent: "")
+                pick.target = self
+                m.addItem(pick)
+            }
+            m.addItem(.separator())
+        }
         if let u = updates {
             let check = NSMenuItem(title: u.menuTitle, action: #selector(UpdateController.menuAction), keyEquivalent: "")
             check.target = u
@@ -401,6 +564,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func show(_ name: String) {
         popover.performClose(nil)
         if let w = windows[name] {
+            // Outskill fix (18 Dec 2026): a minimized window came back invisible (no Dock icon to restore it from).
+            if w.isMiniaturized { w.deminiaturize(nil) }
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -408,6 +573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
+            if name == "onboarding" { self?.state.skydiveLaunch() }  // Outskill fix (18 Dec 2026)
         }
         w.isReleasedWhenClosed = false
         w.center()
@@ -426,8 +592,11 @@ enum AppWindows {
         case "onboarding":
             // A first run picks up where it left off (a relaunch for Screen
             // Recording); Run onboarding again starts from the agent page.
-            let flow = state.onboarded ? OnboardingFlow()
-                : OnboardingFlow.resume(saved: state.onboardingResumeStep,
+            // Outskill fix: after "Restart Freefall now", on the page it was on.
+            let restartedAt = state.resumeOnboardingAt
+            state.resumeOnboardingAt = nil  // only the first window after the restart
+            let flow = state.onboarded && restartedAt == nil ? OnboardingFlow()
+                : OnboardingFlow.resume(saved: restartedAt ?? state.onboardingResumeStep,
                                         .init(consentCovered: state.disclosureAccepted,
                                               permissionsGranted: PermissionsModel.allGranted))
             view = AnyView(OnboardingView(state: state, flow: flow, finish: onboardingDone))
@@ -446,9 +615,26 @@ enum AppWindows {
         default:
             view = AnyView(PopoverView(state: state).background(.regularMaterial))
         }
+        // Outskill fix (17 Dec 2026): onboarding, Settings and History can be
+        // resized, and the green button zooms them. They open at their usual
+        // size; the SwiftUI views give the smallest size they take.
+        let ideal: CGSize? = switch name {
+        case "onboarding": OnboardingView.size
+        case "settings": SettingsView.size
+        case "history": HistoryView.size
+        default: nil
+        }
+        if ideal != nil { style.insert(.resizable) }
         let host = NSHostingController(rootView: view)
+        if ideal != nil { host.sizingOptions = [.minSize] }  // a minimum only: the window may grow past the content
         let w = NSWindow(contentViewController: host)
         w.styleMask = style
+        if let ideal {
+            w.setContentSize(ideal)
+            // The green button zooms (fills the screen) instead of opening a
+            // full-screen Space, which would hide the menu bar Freefall lives in.
+            w.collectionBehavior.insert(.fullScreenNone)
+        }
         w.title = title
         if name == "onboarding" {
             w.titlebarAppearsTransparent = true
@@ -460,6 +646,31 @@ enum AppWindows {
             w.titlebarAppearsTransparent = true
         }
         return w
+    }
+}
+
+/// Outskill fix (17 Dec 2026): "Restart Freefall now" on the permissions page.
+/// macOS applies a Screen Recording grant only to a fresh process, and its own
+/// "Quit & Reopen" often just quit Freefall. A tiny shell waits until this
+/// process has exited (30 s at most), then opens the same app bundle again;
+/// setup resumes on the saved page (`onboardingStep` / `onboardingRelaunchStep`).
+enum AppRelaunch {
+    /// Only an app bundle can be opened again (not a bare `swift run` binary).
+    static var available: Bool { Bundle.main.bundleURL.pathExtension == "app" }
+
+    static func relaunch() {
+        guard available else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // The pid and the path go in as $1 and $2, never into the script text.
+        p.arguments = ["-c", "i=0; while /bin/kill -0 \"$1\" 2>/dev/null && [ $i -lt 150 ]; do /bin/sleep 0.2; i=$((i+1)); done; "
+                       + "exec /usr/bin/open \"$2\"",
+                       "freefall-relaunch", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundlePath]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return }  // nothing quits when the helper cannot start
+        NSApp.terminate(nil)
     }
 }
 

@@ -27,6 +27,9 @@ final class UpdateController: NSObject {
     /// The menu item to keep current (title and action), set by the app delegate.
     var changed: () -> Void = {}
     private var timer: Timer?
+    /// Outskill fix (18 Dec 2026): false in this fork (UpdateCheck.enabled):
+    /// nothing is asked. Tests set it to run the code path.
+    var updatesEnabled = UpdateCheck.enabled
     private let work = DispatchQueue(label: "ai.freefall.update")
 
     /// The app's own folder; a dev or test run sets FREEFALL_UPDATE_PROFILE
@@ -60,7 +63,7 @@ final class UpdateController: NSObject {
     var lastCheck: Date? { state.defaults.object(forKey: "updateLastCheck") as? Date }
 
     func dailyTick() {
-        guard phase == .idle,
+        guard updatesEnabled, phase == .idle,
               UpdateCheck.shouldCheck(.daily, dailyOptIn: state.updateDaily, lastCheck: lastCheck) else { return }
         check(.daily)
     }
@@ -123,6 +126,11 @@ final class UpdateController: NSObject {
     // MARK: - Steps
 
     func check(_ trigger: UpdateCheck.Trigger) {
+        // Outskill fix (18 Dec 2026): no request in this fork; a click hears where updates come from.
+        guard updatesEnabled else {
+            if trigger == .user { tell(UpdateCheck.offNote, releases: nil) }
+            return
+        }
         guard phase == .idle, UpdateCheck.shouldCheck(trigger, dailyOptIn: state.updateDaily, lastCheck: lastCheck) else { return }
         guard let r = runner() else {
             if trigger == .user { fail(BrainLaunch.notInstalledMessage, releases: nil) }

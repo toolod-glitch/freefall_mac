@@ -10,6 +10,8 @@ struct PopoverView: View {
     /// The tallest the box may be on the screen it opens on
     /// (`CommandBox.maxHeight`); nil for previews and `--shot` renders.
     var maximumHeight: CGFloat?
+    /// Outskill fix (18 Dec 2026): in the floating command box (a window) the content follows the window's size.
+    var fillsWindow = false
     @ViewState private var activityHeight: CGFloat = 0
     @FocusState var askFocused: Bool
 
@@ -59,9 +61,7 @@ struct PopoverView: View {
             Divider().overlay(P.hairline)
             footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
-        .frame(width: 360)
-        .frame(maxHeight: maximumHeight)
-        .fixedSize(horizontal: false, vertical: true)
+        .modifier(CommandBoxSizing(fillsWindow: fillsWindow, maximumHeight: maximumHeight))
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
     }
 
@@ -87,6 +87,8 @@ struct PopoverView: View {
         case .unreachable: return ("Not reachable", P.cutaway)
         case .connected:
             let s = state.menuBarActivity.displayLabel
+            // Outskill fix: a dry-run session is not just "Ready": nothing it does is clicked.
+            if s == .idle, state.practiceNotice != nil { return ("Practice mode", P.hold) }
             return s == .idle ? ("Ready", P.landed) : (s.word, s.dot)
         }
     }
@@ -179,7 +181,7 @@ struct PopoverView: View {
                 .font(T.body)
                 .foregroundStyle(P.ink)
                 .focused($askFocused)
-                .onSubmit { state.ask(state.draft) }
+                .onSubmit { state.sendFromBox(state.draft) }  // Outskill fix (18 Dec 2026)
         }
         .padding(.leading, 6)
         .padding(.trailing, 8)
@@ -235,8 +237,18 @@ struct PopoverView: View {
         HStack(spacing: 8) {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
+                HStack(spacing: 6) {
+                    Text("Live").font(T.label).foregroundStyle(P.ink)
+                    // Outskill fix (18 Dec 2026): a visible LIVE label while Live listens.
+                    if state.live {
+                        Text(AppState.liveLabel).font(.system(size: 9, weight: .heavy)).foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.red))
+                            .accessibilityLabel("Live is listening")
+                    }
+                }
+                Text(state.live ? (state.liveDetail ?? "Listening and watching")
+                     : "Talk while it watches and acts (\(SkydiveMode.liveShortcut.display))")
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()
@@ -249,11 +261,27 @@ struct PopoverView: View {
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
             liveToggle.padding(.bottom, 3)
-            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-            Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
-                 ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
-                 : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
-                .animation(Theme.Motion.snappy, value: state.mode)
+            // Outskill fix (18 Dec 2026): Skydive mode says what stayed off, in plain words.
+            if state.skydiveMode, !state.live, let note = state.skydiveNote {
+                Text(note).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent, pick: state.pickMode)  // Outskill fix (18 Dec 2026)
+            // Outskill fix: practice mode (a dry run, chosen or forced by the
+            // Demo model) is a warning line, not a quiet note.
+            if let practice = state.practiceNotice {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(P.hold)
+                    Text(practice).font(T.callout).foregroundStyle(P.ink).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if BrainLaunch.provider(named: state.provider).scripted {
+                        Button("Pick a model") { openSettings() }.buttonStyle(LinkButton())
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            } else {
+                Text(state.mode.note).font(T.callout).foregroundStyle(P.ink2)
+                    .animation(Theme.Motion.snappy, value: state.mode)
+            }
         }
     }
 
@@ -375,5 +403,20 @@ struct PopoverView: View {
         let f = DateFormatter()
         f.dateFormat = "EEE"
         return f.string(from: d)
+    }
+}
+
+
+/// Outskill fix (18 Dec 2026): the popover keeps its fixed 360 pt width and fitted height; the floating
+/// command box (resizable, with minimize and zoom) grows with its window instead of staying small.
+struct CommandBoxSizing: ViewModifier {
+    let fillsWindow: Bool
+    let maximumHeight: CGFloat?
+    func body(content: Content) -> some View {
+        if fillsWindow {
+            content.frame(minWidth: 360, idealWidth: 360, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else {
+            content.frame(width: 360).frame(maxHeight: maximumHeight).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

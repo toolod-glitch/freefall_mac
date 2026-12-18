@@ -58,6 +58,7 @@ def unreliable(text: str, chunk: int, seed: int, restart_after: int | None = Non
 
 class FakeProvider:
     supports_images = True
+    multi_image = True  # Outskill fix (18 Dec 2026): motion frames reach tests (brain/motion.py)
     supports_audio_in = False
 
     def __init__(

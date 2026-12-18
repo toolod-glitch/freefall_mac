@@ -156,6 +156,11 @@ class TaskStore:
         )
         self.db.commit()
 
+    def recent_titles(self, n: int = 4) -> list[str]:
+        """Outskill fix (18 Dec 2026): the last `n` task titles, done ones too (newest first)."""
+        rows = self.db.execute("SELECT title FROM tasks ORDER BY id DESC LIMIT ?", (n,))
+        return [title for (title,) in rows if isinstance(title, str)]
+
     def summary(self) -> str:
         rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id")
         return "\n".join(f"#{task_id} [{status}] {title}" for task_id, title, status in rows) or "none"

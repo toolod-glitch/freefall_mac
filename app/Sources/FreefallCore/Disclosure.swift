@@ -19,6 +19,7 @@ public enum Disclosure {
         case "vercel": return "Vercel"
         case "groq": return "Groq"  // speech-to-text
         case "jev", "typesafe": return "TypeSafe"  // the Jev safety check
+        case "nvidia": return "NVIDIA"  // Outskill fix: NVIDIA's API (build.nvidia.com), named like the others
         default: return nil
         }
     }
@@ -41,6 +42,7 @@ public enum Disclosure {
         case "amazon": return "Amazon"
         case "microsoft": return "Microsoft"
         case "cohere": return "Cohere"
+        case "nvidia": return "NVIDIA"  // Outskill fix: nvidia/nemotron-... through a router
         default: return nil
         }
     }
@@ -235,6 +237,16 @@ public enum Disclosure {
     }
 
     static let voiceStays = "; your voice stays on this Mac"
+
+    /// Outskill fix (17 Dec 2026): under the first-run text while Freefall
+    /// will use a brain it did not start (Start the brain automatically off,
+    /// or a brain on another computer) and that brain has not said yet what
+    /// it uses. Its own settings decide where frames go (a planner such as
+    /// `nvidia:` set in its shell); the names above are only the app's. The
+    /// app names what it reports (`session.created`) and asks again first.
+    public static let foreignBrainLine = "You use a brain Freefall did not start: its own settings can send your "
+        + "screen to other companies than these. Freefall names them and asks again as soon as it connects, "
+        + "before anything is sent."
 
     /// Push to talk's last speech path (FreefallClient/OnDeviceSpeech.swift),
     /// shown under the first-run text: it sends nothing, so it adds no company.

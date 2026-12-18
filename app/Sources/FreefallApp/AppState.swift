@@ -147,7 +147,11 @@ final class AppState: ObservableObject {
                 cancelFirstLook("Stopped: the mode changed.")
                 // Live sends no request that would reconnect: without a new
                 // session its open mic would stream to nothing.
-                if live { connect() }
+                // Outskill fix (17 Dec 2026): the brain's session keeps the mode
+                // it was created with, so the new mode only arrived with the
+                // next request's reconnect. Reconnect now (connect() still waits
+                // for the consent), so the menu bar and the brain agree at once.
+                if live || disclosureAccepted { connect() }
             }
         }
     }
@@ -190,7 +194,18 @@ final class AppState: ObservableObject {
     }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
-    @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
+    /// Settings > General > Speed: 0 Careful, 0.5 (default), 1 Fast.
+    /// Outskill fix (18 Dec 2026): it was saved but never sent; now it goes to
+    /// the brain as session.create `speed` (Fast: 0.6 s after a click), and a
+    /// change reconnects so the brain has it at once.
+    @Published var speed: Double {
+        didSet {
+            defaults.set(speed, forKey: "speed")
+            if Self.speedWord(speed) != Self.speedWord(oldValue), session != nil { connect() }
+        }
+    }
+    /// The word the brain reads: "careful", "normal" or "fast".
+    static func speedWord(_ value: Double) -> String { value <= 0.25 ? "careful" : value >= 0.75 ? "fast" : "normal" }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     /// Drawings (Settings > General): the model may draw on screen, sees its
     /// own drawings in the frames (on by default, so it can check them), and
@@ -265,6 +280,19 @@ final class AppState: ObservableObject {
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
     /// default) and never in a quiet session.
     var liveVoice: Bool { voiceOn && !quietSessions }
+
+    /// Outskill fix (18 Dec 2026): Skydive mode (FreefallCore/SkydiveMode.swift,
+    /// AppState+Skydive.swift). Default on. The switch itself only stores the
+    /// choice; turning it on applies Live, Drive (with consent), spoken replies
+    /// and the companion; the app starts Live at launch and after onboarding.
+    @Published var skydiveMode: Bool { didSet { defaults.set(skydiveMode, forKey: SkydiveMode.defaultsKey) } }
+    /// What Skydive mode could not turn on, in plain words (nil = all on).
+    @Published var skydiveNote: String?
+    /// Why ⌃⇧L does not work on this Mac (set when shortcuts are registered).
+    @Published var liveShortcutNote: String?
+    /// Outskill fix (18 Dec 2026): asks "Allow Drive?" when Drive is picked
+    /// without the Drive consent (AppState.pickMode); true only for Allow. Tests replace it.
+    var confirmDrive: () -> Bool = { AppState.askDriveConsent() }
 
     var speechSettings: SpeechSettings {
         SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
@@ -359,6 +387,17 @@ final class AppState: ObservableObject {
         get { defaults.string(forKey: "onboardingStep") }
         set { defaults.set(newValue, forKey: "onboardingStep") }
     }
+    /// Outskill fix: set by "Restart Freefall now" on the permissions page.
+    /// The next launch opens setup again on this page (`OnboardingStep.key`),
+    /// also when setup was already finished (Run onboarding again). Read once
+    /// at launch and cleared.
+    var onboardingRelaunchStep: String? {
+        get { defaults.string(forKey: "onboardingRelaunchStep") }
+        set { defaults.set(newValue, forKey: "onboardingRelaunchStep") }
+    }
+    /// Outskill fix: the page the first onboarding window of this launch opens
+    /// on after such a restart (in memory only).
+    var resumeOnboardingAt: String?
     /// The first-run dry run: nil = not run, else what happened.
     @Published var demo: DemoState = .idle
     /// The first look (onboarding's agent page): running now. While it is,
@@ -514,6 +553,7 @@ final class AppState: ObservableObject {
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
+        skydiveMode = d.object(forKey: SkydiveMode.defaultsKey) as? Bool ?? true  // Outskill fix (18 Dec 2026)
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
@@ -619,8 +659,17 @@ final class AppState: ObservableObject {
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        let text = Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        // Outskill fix: with a brain the app did not start, the app's own
+        // provider choice is not the whole story until that brain reports.
+        guard usesForeignBrain, brainReportsSpecs.isEmpty else { return text }
+        return text + " " + Disclosure.foreignBrainLine
     }
+
+    /// Outskill fix: the session goes to a brain this app does not start
+    /// (Start the brain automatically off, or a brain URL off this Mac), whose
+    /// own settings decide which companies get the frames.
+    var usesForeignBrain: Bool { !(autoStartBrain && BrainLaunch.localEndpoint(brainURL) != nil) }
 
     /// The app Private mode shares, nil when none is picked.
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
@@ -670,13 +719,23 @@ final class AppState: ObservableObject {
     }
 
     var menuBarTitle: String {
-        Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
+        // Outskill fix: a dry-run session says so next to the icon too.
+        // Outskill fix (18 Dec 2026): a LIVE label while Live listens.
+        (live ? Self.liveLabel + " · " : "")
+            + (practiceNotice == nil ? "" : "Practice mode · ")
+            + Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
+                                      active: menuBarActivity.isActive)
     }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
     var effectiveMode: InputMode {
         BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
+    }
+
+    /// Outskill fix: "Practice mode — nothing is clicked…" while the session
+    /// runs as a dry run (picked, or forced by the Demo model); nil while it can act.
+    var practiceNotice: String? {
+        BrainLaunch.practiceNotice(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
     }
 
     /// Keychain accounts handed to the brain we start, as environment variables
@@ -916,6 +975,7 @@ final class AppState: ObservableObject {
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
+        cfg.speed = Self.speedWord(speed)  // Outskill fix (18 Dec 2026)
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
@@ -1029,6 +1089,13 @@ final class AppState: ObservableObject {
     /// `replay`: History's "Replay in Dry-run". The title may have been written
     /// by the model or the Live model, so the brain starts it as a model task
     /// (origin "model") and it never becomes a remembered task or preference.
+    /// Outskill fix (18 Dec 2026): set by the app delegate. Sending from the box keeps the box on
+    /// screen and gives the keyboard back to the app you were using before the command goes out.
+    var sendFromBoxHandler: ((String) -> Void)?
+    func sendFromBox(_ text: String) {
+        if let h = sendFromBoxHandler { h(text) } else { ask(text) }
+    }
+
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
@@ -1571,6 +1638,10 @@ enum HistoryStore {
 final class PermissionsModel: ObservableObject {
     @Published var screen = CGPreflightScreenCaptureAccess()
     @Published var accessibility = AXIsProcessTrusted()
+    /// Outskill fix: Input Monitoring, shown on the permissions page. The
+    /// takeover tap (stop when you touch the mouse or keys) works with it or
+    /// with Accessibility (InputTap.swift), so it is optional there.
+    @Published var inputMonitoring = CGPreflightListenEventAccess()
     // Microphone state lives in MicrophonePermission (FreefallClient/Audio.swift).
     private var timer: Timer?
 
@@ -1586,6 +1657,7 @@ final class PermissionsModel: ObservableObject {
     func refresh() {
         screen = CGPreflightScreenCaptureAccess()
         accessibility = AXIsProcessTrusted()
+        inputMonitoring = CGPreflightListenEventAccess()
     }
     /// This app's grants as `InputReadiness` reads them (no prompt).
     static var current: InputReadiness.Permissions {
@@ -1603,6 +1675,10 @@ final class PermissionsModel: ObservableObject {
         AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
             && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
+    /// Outskill fix (18 Dec 2026): macOS's Accessibility dialog was shown in
+    /// this process (AccessibilityRequest); Reset clears it to ask once more.
+    static var accessibilityPrompted = false
+
     static func open(_ pane: String) {
         // macOS lists an app under a privacy setting only after the app has asked for it.
         switch pane {
@@ -1614,11 +1690,46 @@ final class PermissionsModel: ObservableObject {
         case "Privacy_ScreenCapture":
             if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
         case "Privacy_Accessibility":
-            if !AXIsProcessTrusted() {
+            // Outskill fix (18 Dec 2026): macOS's dialog OR the page, never both
+            // (AccessibilityRequest): both left the dialog on screen after access was given.
+            switch AccessibilityRequest.action(trusted: AXIsProcessTrusted(), promptedBefore: accessibilityPrompted) {
+            case .prompt:
+                accessibilityPrompted = true
                 _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                return  // its "Open System Settings" button opens the page and closes the dialog
+            case .openPane:
+                break
             }
+        case "Privacy_ListenEvent":  // Outskill fix: Input Monitoring
+            if !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
         default: break
         }
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(u) }
+    }
+
+    /// Outskill fix (17 Dec 2026): removes this app's saved entry for `pane`
+    /// (`tccutil reset SERVICE <this bundle id>`, this app only), then asks
+    /// again so a fresh entry for the running copy appears, and opens the page.
+    /// For a switch that shows ON for an older copy (PermissionReset).
+    static func reset(_ pane: String, done: @escaping () -> Void = {}) {
+        guard let args = PermissionReset.arguments(pane: pane, bundleID: Bundle.main.bundleIdentifier) else {
+            open(pane)
+            done()
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: PermissionReset.tool)
+            p.arguments = args
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            if (try? p.run()) != nil { p.waitUntilExit() }
+            DispatchQueue.main.async {
+                // Outskill fix (18 Dec 2026): a fresh entry: macOS asks once more.
+                if pane == "Privacy_Accessibility" { accessibilityPrompted = false }
+                open(pane)
+                done()
+            }
+        }
     }
 }

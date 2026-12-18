@@ -3,6 +3,8 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
@@ -19,6 +21,23 @@ OLLAMA_PORT = 11434
 # whichever this Ollama version reads takes effect.
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
 
+# Outskill fix: NVIDIA's free API allows about 40 requests a minute. A fast model (about 1.1 s per
+# turn) goes over that in non-stop play, and a second 429 in one turn ends the run (base.py BLIP_*),
+# so requests to NVIDIA are spaced at least this far apart. 60 s / 40 = 1.5 s, plus a margin.
+PACED_VENDORS = {"nvidia": 1.55}
+_LAST_REQUEST: dict[str, float] = {}
+
+
+async def pace(vendor: str) -> None:
+    """Wait until `vendor`'s minimum gap since its last request has passed (no-op for others)."""
+    gap = PACED_VENDORS.get(vendor, 0.0)
+    if gap <= 0:
+        return
+    wait = _LAST_REQUEST.get(vendor, float("-inf")) + gap - time.monotonic()
+    if wait > 0:
+        await asyncio.sleep(wait)
+    _LAST_REQUEST[vendor] = time.monotonic()
+
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
     out: list[dict] = [{"role": m.role, "content": m.content} for m in messages]
@@ -26,7 +45,11 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         if not out or out[-1]["role"] != "user":
             out.append({"role": "user", "content": ""})
         text = out[-1]["content"]
-        parts: list[dict] = [{"type": "image_url", "image_url": {"url": f.data_url()}} for f in images]
+        parts: list[dict] = []
+        for f in images:
+            if f.caption:  # Outskill fix (18 Dec 2026): names each image of a motion clip
+                parts.append({"type": "text", "text": f.caption})
+            parts.append({"type": "image_url", "image_url": {"url": f.data_url()}})
         if text:
             parts.append({"type": "text", "text": text})
         out[-1]["content"] = parts
@@ -93,6 +116,7 @@ class OpenAICompatibleProvider:
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
+        await pace(self.vendor)  # Outskill fix: stay under NVIDIA's ~40 requests a minute
         self.timing = StreamTiming()
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
@@ -141,5 +165,7 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
         base_url,
         vendor=vendor,
         think_off=think_off,
-        reasoning_effort=config.reasoning_effort,
+        # Outskill fix: NVIDIA models spend the whole reply on hidden reasoning and write no
+        # command unless it is turned off (17 Dec 2026: 0 moves without it, 6 per turn with it).
+        reasoning_effort=config.reasoning_effort or ("none" if vendor == "nvidia" else ""),
     )

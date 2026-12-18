@@ -36,7 +36,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .stt import STT, voice_stays_local
+from .stt import STT, stt_on_this_computer
 from .utterance import SILENCE_DBFS
 from .vad import rms_dbfs
 
@@ -60,7 +60,10 @@ def early_enabled(config) -> bool:
     if mode == "on":
         return True
     try:
-        return voice_stays_local(config)
+        # Outskill fix (18 Dec 2026): any speech-to-text on this computer, also
+        # a model the brain picked itself for want of a cloud key (stt_auto):
+        # an early transcript costs nothing and sends nothing.
+        return stt_on_this_computer(config)
     except Exception:
         return False
 

@@ -28,6 +28,11 @@ struct OnboardingView: View {
     @ViewState var guideTask: Task<Void, Never>?
     @ViewState var launchAtLogin = false
     @ViewState var launchNote: String?
+    /// Outskill fix: the user opened Screen Recording's settings from the permissions page.
+    @ViewState var openedScreenSettings = false
+    /// Outskill fix: the user picked Cloud speech to text on the voice page,
+    /// so a ready on-device model is not picked for them.
+    @ViewState var cloudChosen = false
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var scheme
     @Environment(\.onboardingStatic) var isStatic
@@ -38,6 +43,8 @@ struct OnboardingView: View {
     var finish: () -> Void
 
     static let size = CGSize(width: 720, height: 700)
+    /// Outskill fix: the smallest the resizable window gets (the page scrolls).
+    static let minHeight: CGFloat = 560
     /// The practice stage's height (PracticeStage coordinates).
     static let practiceHeight: CGFloat = 168
 
@@ -65,7 +72,10 @@ struct OnboardingView: View {
                 .id(flow.step)
                 .transition(pageTransition)
         }
-        .frame(width: Self.size.width, height: Self.size.height)
+        // Outskill fix: the window can be resized and zoomed (green button);
+        // 720 x 700 stays the size it opens at and the PNG renderer's size.
+        .frame(minWidth: Self.size.width, idealWidth: Self.size.width, maxWidth: .infinity,
+               minHeight: Self.minHeight, idealHeight: Self.size.height, maxHeight: .infinity)
         .ignoresSafeArea()
         .onAppear {
             perms.poll()
@@ -81,6 +91,8 @@ struct OnboardingView: View {
             state.testVoice?.stop()
         }
         .onChange(of: flow.step) { _, step in if !isStatic { remember(step) } }
+        // Outskill fix: Screen Recording turned on while setup is open: offer the restart it needs.
+        .onChange(of: perms.screen) { was, now in if now && !was { openedScreenSettings = true } }
         // Back from System Settings: pick up a switch turned on there.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             mic.refresh()
@@ -299,9 +311,11 @@ struct OnboardingView: View {
         case .agent: return Copy(title: "Pick your agent", subtitle: "It plans every step. Use an account already on this Mac, or set one up.")
         case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves your Mac until you agree.")
         case .permissions:
+            // Outskill fix: one page for every permission; the status updates by itself.
             return grantedCount == 3
                 ? Copy(title: "All allowed", subtitle: "Freefall can see, hear and act. Nothing more to do here.")
-                : Copy(title: "Let Freefall see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
+                : Copy(title: "Let Freefall see, hear and act",
+                       subtitle: "Every permission on one page. Each button opens its page in System Settings, and the status here updates by itself.")
         case .voice: return Copy(title: "Talk to it", subtitle: "Pick a speech model to keep your voice on this Mac. Answers appear written on screen.")
         case .practice: return Copy(title: "Try it safely", subtitle: "Optional. A practice app, right here; nothing on your Mac is touched.")
         }
@@ -398,74 +412,187 @@ struct OnboardingView: View {
 
     @ViewBuilder var permissionsStep: some View {
         let focus = PermissionFocus.rows(grants)
+        // Outskill fix (17 Dec 2026): every permission on this one page, each
+        // with its live status and its own Open Settings button (allowed ones
+        // fold to one line but keep theirs), plus optional Input Monitoring.
         VStack(spacing: 10) {
             ForEach(0..<3, id: \.self) { i in
                 if focus[i] == .done {
-                    permissionDone(Self.permissionInfo[i])
+                    permissionDone(i)
                 } else {
                     permissionRow(i, current: focus[i] == .current)
                 }
             }
+            inputMonitoringRow
         }
+        // Outskill fix: macOS often leaves an app it has not seen yet out of the
+        // Screen & System Audio Recording list; the "+" button adds it.
+        Label(Self.notListedHint, systemImage: "plus.circle")
+            .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
+            .obLabel(Self.notListedHint)
         if grantedCount < 3 {
             Text("Not now? Continue, and turn them on later in Settings > Privacy. If macOS asks to quit and reopen, setup comes back here.")
-                .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
+                .font(.callout).foregroundStyle(OB.ink2).padding(.top, 6).fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    /// An allowed permission, folded to one line.
-    func permissionDone(_ p: PermissionInfo) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: p.icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(OB.ink2)
-                .frame(width: 28).accessibilityHidden(true)
-            Text(p.name).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-            Spacer()
-            OBStatusTag(on: true, onText: "Allowed")
+    // Outskill fix: name this copy the way System Settings lists it (e.g. freefall_mac).
+    static var notListedHint: String { notListedHint(appName: AppIdentity.displayName) }
+    static func notListedHint(appName: String) -> String {
+        "If \(appName) isn't in the list, click + under it and choose \(appName) in its folder."
+    }
+
+    /// Outskill fix: "Restart Freefall now" shows on the Screen Recording row
+    /// once the user went to its settings from here, or it turned on while
+    /// this page was open: macOS applies that grant only to a fresh process.
+    var screenRestartOffered: Bool { openedScreenSettings && previewGrants == nil }
+
+    /// An allowed permission, folded to one line, with its settings button.
+    func permissionDone(_ i: Int) -> some View {
+        let p = Self.permissionInfo[i]
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Image(systemName: p.icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(OB.ink2)
+                    .frame(width: 28).accessibilityHidden(true)
+                Text(p.name).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                Spacer()
+                OBStatusTag(on: true, onText: "Allowed")
+                    .accessibilityElement(children: .ignore)
+                    .obLabel("\(p.name): allowed")
+                openSettingsButton(i, prominent: false)
+            }
+            if i == 1 && screenRestartOffered { restartLine }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 12).fill(OB.card))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(OB.ok, lineWidth: 1.5))
-        .accessibilityElement(children: .ignore)
-        .obLabel("\(p.name): allowed")
     }
 
     func permissionRow(_ i: Int, current: Bool) -> some View {
         let p = Self.permissionInfo[i]
         let isMic = i == 2
-        let button = isMic && mic.status == .notDetermined ? "Allow" : "Open Settings"
-        return HStack(spacing: 14) {
-            Image(systemName: p.icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(OB.ink)
-                .frame(width: 40, height: 40)
-                .background(RoundedRectangle(cornerRadius: 10).fill(OB.surface))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(p.name).font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
-                Text(p.why).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
-                if isMic, let note = micNote { Text(note).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink) }
-                if i == 0, let note = ControlPermission.note() {
-                    Text(note).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                Image(systemName: p.icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(OB.ink)
+                    .frame(width: 40, height: 40)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(OB.surface))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(p.name).font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
+                    Text(p.why).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                    if isMic, let note = micNote { Text(note).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink) }
+                    if i == 0, let note = ControlPermission.note() {
+                        Text(note).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 8)
+                OBStatusTag(on: false, onText: "Allowed", offText: "Not allowed")
+                    .accessibilityElement(children: .ignore)
+                    .obLabel("\(p.name): not allowed yet")
+                openSettingsButton(i, prominent: current)
             }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 8)
-            OBStatusTag(on: false, onText: "Allowed", offText: current ? "Next" : "Not yet")
-                .accessibilityElement(children: .ignore)
-                .obLabel("\(p.name): not allowed yet")
-            Button(button) {
-                if isMic {
-                    Task { await mic.resolve { PermissionsModel.open(p.pane) } }
-                } else {
-                    PermissionsModel.open(p.pane)
-                }
-            }
-            .buttonStyle(current ? AnyButtonStyle(OBPrimaryButton()) : AnyButtonStyle(OBSecondaryButton()))
-            .disabled(isMic && mic.requesting)
-            .obControl(button == "Allow" ? "Allow \(p.name)" : "Open System Settings for \(p.name)",
-                       hint: button == "Allow" ? "macOS asks you once" : "Opens Privacy & Security > \(p.name). Turn on Freefall there.")
+            // Outskill fix: a switch that shows ON for an older copy, cleared in one click.
+            if i < 2 || mic.status == .denied { resetLine(i) }
+            if i == 1 && screenRestartOffered { restartLine }
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(current ? OB.cardOn : OB.card))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(current ? OB.action : OB.line, lineWidth: current ? 2 : 1))
+    }
+
+    /// One row's button: "Allow" for a microphone macOS has not asked about,
+    /// else "Open Settings" on that row's System Settings page.
+    func openSettingsButton(_ i: Int, prominent: Bool) -> some View {
+        let p = Self.permissionInfo[i]
+        let isMic = i == 2
+        let button = isMic && mic.status == .notDetermined ? "Allow" : "Open Settings"
+        return Button(button) {
+            if isMic {
+                Task { await mic.resolve { PermissionsModel.open(p.pane) } }
+            } else {
+                if i == 1 { openedScreenSettings = true }  // Outskill fix: offer the restart from now on
+                PermissionsModel.open(p.pane)
+            }
+        }
+        .buttonStyle(prominent ? AnyButtonStyle(OBPrimaryButton()) : AnyButtonStyle(OBSecondaryButton()))
+        .disabled(isMic && mic.requesting)
+        .obControl(button == "Allow" ? "Allow \(p.name)" : "Open System Settings for \(p.name)",
+                   hint: button == "Allow" ? "macOS asks you once" : "Opens Privacy & Security > \(p.name). Turn on Freefall there.")
+    }
+
+    /// Outskill fix: Input Monitoring, optional. The takeover tap that stops
+    /// Freefall when you touch the mouse or keys needs it or Accessibility.
+    var inputMonitoringRow: some View {
+        let allowed = previewGrants.map { $0.count > 3 && $0[3] } ?? perms.inputMonitoring
+        let covered = !allowed && axGranted
+        let status = allowed ? "allowed" : covered ? "covered by \(ControlPermission.name())" : "optional, not allowed"
+        return HStack(spacing: 12) {
+            Image(systemName: "keyboard").font(.system(size: 14, weight: .semibold)).foregroundStyle(OB.ink2)
+                .frame(width: 28).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Input Monitoring (optional)").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                Text("Lets Freefall notice your mouse and keys, so it stops when you take over. \(ControlPermission.name()) also covers this.")
+                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 8)
+            OBStatusTag(on: allowed || covered, onText: allowed ? "Allowed" : "Covered", offText: "Optional")
+                .accessibilityElement(children: .ignore)
+                .obLabel("Input Monitoring: \(status)")
+            Button("Open Settings") { PermissionsModel.open("Privacy_ListenEvent") }
+                .buttonStyle(OBSecondaryButton())
+                .obControl("Open System Settings for Input Monitoring",
+                           hint: "Opens Privacy & Security > Input Monitoring. Turn on Freefall there.")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12).fill(OB.card))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(OB.line, lineWidth: 1))
+    }
+
+    /// Outskill fix (17 Dec 2026): System Settings can show the switch ON for
+    /// an older copy (an update, a rebuild, another app with this bundle id)
+    /// while macOS refuses it for this one. Reset removes this app's entry
+    /// (`tccutil reset`, this app only), asks again and opens the page.
+    func resetLine(_ i: Int) -> some View {
+        let p = Self.permissionInfo[i]
+        return HStack(spacing: 8) {
+            Text(PermissionReset.question).font(.callout).foregroundStyle(OB.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Reset") {
+                if i == 1 { openedScreenSettings = true }  // a fresh Screen Recording grant needs the restart
+                PermissionsModel.reset(p.pane) {
+                    perms.refresh()
+                    mic.refresh()
+                }
+            }
+            .buttonStyle(OBSecondaryButton())
+            .help(PermissionReset.explanation)
+            .obControl("Reset \(p.name) for Freefall", hint: PermissionReset.explanation)
+        }
+    }
+
+    /// Outskill fix: macOS applies a Screen Recording grant only after a
+    /// restart, and its own "Quit & Reopen" often only quit Freefall. This
+    /// restarts it and setup reopens on this page (`onboardingStep`).
+    @ViewBuilder var restartLine: some View {
+        HStack(spacing: 10) {
+            Text(AppRelaunch.available
+                 ? "Turned it on? macOS uses it after Freefall restarts. Setup comes back to this page."
+                 : "Turned it on? Quit Freefall and open it again: macOS uses it after a restart.")
+                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if AppRelaunch.available {
+                Button("Restart Freefall now") {
+                    state.onboardingRelaunchStep = OnboardingStep.permissions.key
+                    if !state.onboarded { state.onboardingResumeStep = OnboardingStep.permissions.key }
+                    AppRelaunch.relaunch()
+                }
+                .buttonStyle(OBPrimaryButton())
+                .obControl("Restart Freefall now", hint: "Quits Freefall and opens it again, back on this page")
+            }
+        }
     }
 
     var micNote: String? {
@@ -503,9 +630,12 @@ struct OnboardingView: View {
             }
             HStack(spacing: 12) {
                 Text("Mode").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
-                OBSegments(label: "Mode", options: [(InputMode.background, "Background: acts for you"),
+                // Outskill fix (18 Dec 2026): Drive is offered here too (it was only in the menu-bar panel),
+                // through the same "Allow Drive?" question: only a click on Allow turns it on.
+                OBSegments(label: "Mode", options: [(InputMode.background, "Background"),
+                                                    (.drive, "Drive: uses your mouse"),
                                                     (.guide, "Guide: points, you click")],
-                           selection: $state.mode)
+                           selection: Binding(get: { state.mode }, set: { state.pickMode($0) }))
             }
             VStack(alignment: .leading, spacing: 6) {
                 safetyRow(lead: HStack(spacing: 4) { OBKeycap(text: "esc", small: true); OBKeycap(text: "esc", small: true) },

@@ -1355,6 +1355,29 @@ def has_line_break(text: str) -> bool:
     return any(ch in LINE_BREAKS for ch in text)
 
 
+def reads_task(cmd: Command, target: str) -> bool:
+    """Outskill fix: whether the offline keyword check (risk(), no decider or the local one) scores
+    a line with the task and recent lines, or on the line and its target alone.
+
+    The task counts only where the line may press something the gate cannot name, so a risky task
+    ("write an email and send it to marketing") can still be what makes it ask:
+    - Space or Return (press or hold): they press whatever has focus, and Return in a compose box
+      sends, even when the focused element is known;
+    - a mouse button press or release (click, double, drag, hold or release mouse, release all)
+      with no known element where it lands: it may be the Send, Delete or Pay button.
+    Every other line is scored on what it does: the action, the text it types and the element it
+    lands on when known. A Send, Delete, Pay, Buy or Submit target still asks whatever the score
+    (SafetyGate.floor), typed text with a space or a line break into an unknown focus asks
+    (presses_focus, multiline rule), and the send, delete and close shortcuts (press cmd+return in
+    Mail) ask by rule before any score."""
+    if is_focus_key(cmd):
+        return True
+    if target:
+        return False
+    v, key = cmd.verb, cmd.args.get("key")
+    return v in ("click", "double", "drag") or (v in ("hold", "release") and key in ("mouse", "all"))
+
+
 def presses_focus(cmd: Command) -> bool:
     """Space or Return reaching whatever has focus: `press`/`hold` of the
     key, or typed text with a space or a line break in it."""
@@ -1875,7 +1898,12 @@ class SafetyGate:
         t0 = time.perf_counter()
         answers = None
         backend = ""
-        if self.decider is not None:
+        # Outskill fix: the offline heuristic set as the decider (decider = "local", which the app's
+        # brain uses when the decider has no key) is the same keyword check as the fallback below. It
+        # read the whole context for every line, so a task worded "write an email and send it to
+        # marketing" made every click, field and typed word ask. Now it answers below like the
+        # fallback: on the action and its target when the target is known (see reads_task).
+        if self.decider is not None and not isinstance(self.decider, LocalDecider):
             try:
                 # asyncio.timeout, not wait_for: a turn the brain cancels must
                 # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
@@ -1905,15 +1933,17 @@ class SafetyGate:
         # The keyword heuristic cannot see the screen. With an element it
         # knows what is pressed or typed into (button "Send"), so the
         # action alone decides and "send Bob the report" does not make
-        # every element step ask. A pixel click, `press return` or plain
-        # typing says nothing about its target: then the task decides,
-        # so a click that may hit Send or Pay in a send/pay task asks.
-        # Space and Return keep the task too even with a known focus:
-        # Return in a compose box sends ("send Bob the report").
+        # every element step ask. A pixel click says nothing about its
+        # target: then the task decides, so a click that may hit Send or
+        # Pay in a send/pay task asks. Space and Return keep the task too
+        # even with a known focus: Return in a compose box sends ("send Bob
+        # the report"). Outskill fix: other lines with no known target
+        # (typing, a key that is not Space or Return, open) are scored on
+        # the action itself, the typed text included (reads_task).
         # A text-only decider cannot see a pixel target either (it scored
         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
         decided = score if answers is not None else None
-        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+        answers = await self.fallback.decide([question], text=text if reads_task(cmd, what) else action)
         backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         a = risk_answer(answers, question.name)

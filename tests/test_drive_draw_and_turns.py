@@ -1,4 +1,5 @@
-"""Drive mode: the planner knows it can draw with the mouse, and gets 10 turns.
+"""Drive mode: the planner knows it can draw with the mouse, and gets 60 turns
+(Outskill fix, 18 Dec 2026; it was 10).
 
 Gemini Flash Lite answered "I can't draw" to a Drive task that asked for a
 drawing: nothing in the prompt said a drag draws. And 4 of 14 real Drive runs
@@ -66,10 +67,11 @@ def test_a_drawing_path_in_the_prompt_parses_and_runs_as_a_drag():
 # ---------------------------------------------------------------- turn limit
 
 
-def test_drive_gets_ten_turns_and_other_modes_keep_six():
+def test_drive_gets_sixty_turns_and_other_modes_keep_six():
+    # Outskill fix (18 Dec 2026): Drive runs long jobs (was 10 turns); the repeat detector is the brake.
     cfg = Config()
-    assert (DEFAULT_MAX_TURNS, DRIVE_MAX_TURNS) == (6, 10)
-    assert cfg.turns_for("drive") == 10
+    assert (DEFAULT_MAX_TURNS, DRIVE_MAX_TURNS) == (6, 60)
+    assert cfg.turns_for("drive") == 60
     for mode in ("dry-run", "background", "guide"):
         assert cfg.turns_for(mode) == 6
 
@@ -109,7 +111,7 @@ def _session(mode, **cfg):
 @pytest.mark.parametrize(
     "mode, cfg, turns",
     [
-        ("drive", {}, 10),
+        ("drive", {}, 60),  # Outskill fix (18 Dec 2026): was 10
         ("background", {}, 6),
         ("dry-run", {}, 6),
         ("drive", {"max_turns": 5}, 5),
@@ -137,11 +139,12 @@ def test_the_repeat_detector_still_stops_a_ten_turn_run_at_turn_three():
     assert len(provider.calls) == 3 and _clicks(backend) == 2
 
 
-def test_a_run_that_keeps_changing_the_screen_stops_at_ten_turns():
+def test_a_run_that_keeps_changing_the_screen_stops_at_the_drive_turn_limit():
+    # Outskill fix (18 Dec 2026): the Drive limit is 60 turns now (was 10).
     brain, _, backend, _ = _live("click 900 700\n", max_turns=DRIVE_MAX_TURNS)
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("finish the setup wizard"))
-    assert result.status == "max_turns" and result.turns == 10 and _clicks(backend) == 10
+    assert result.status == "max_turns" and result.turns == DRIVE_MAX_TURNS and _clicks(backend) == DRIVE_MAX_TURNS
 
 
 def test_esc_twice_stops_a_ten_turn_run():

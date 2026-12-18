@@ -64,7 +64,11 @@ def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: 
     if images:
         if not contents or contents[-1]["role"] != "user":
             contents.append({"role": "user", "parts": []})
-        parts = [{"inline_data": {"mime_type": f.mime, "data": f.b64()}} for f in images]
+        parts = []
+        for f in images:
+            if f.caption:  # Outskill fix (18 Dec 2026): names each image of a motion clip
+                parts.append({"text": f.caption})
+            parts.append({"inline_data": {"mime_type": f.mime, "data": f.b64()}})
         contents[-1]["parts"] = parts + contents[-1]["parts"]
     gen: dict = {"maxOutputTokens": output_budget(max_tokens, thinking), "temperature": 0.2}
     if thinking:
@@ -86,6 +90,10 @@ def _drop_thinking_for_retry(payload: dict, exc: ProviderError) -> bool:
 
 class GeminiProvider:
     supports_images = True
+    # Outskill fix (18 Dec 2026): no motion frames (brain/motion.py). Gemini takes several images, but
+    # with them Gemini 3.5 Flash-Lite was no more accurate on moving scenes (8/20 vs 6/20 and 4/10 vs
+    # 4/10) for about 75% more input tokens (tools/vision_results.md), so it keeps one frame.
+    multi_image = False
     supports_audio_in = True  # via inline audio parts; the MVP streams text only
     # Gemini writes points on a 0-1000 grid whatever the prompt asks; the brain
     # converts them to the frame's pixels (commands.grid_to_frame).

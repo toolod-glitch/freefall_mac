@@ -75,7 +75,9 @@ def test_overlapping_speech_installs_keep_each_download_intact(files):
 def test_a_wrong_or_failed_download_never_looks_installed(files):
     with pytest.raises(local_speech.LocalSpeechError, match="not the expected"):
         local_speech.install(SPEC, http=web({**files, "a.onnx": b"x" * 5000}))
-    with pytest.raises(local_speech.LocalSpeechError, match="Download failed"):
+    # Outskill fix (18 Dec 2026): a file the pinned revision no longer has (404)
+    # says so instead of blaming the connection.
+    with pytest.raises(local_speech.LocalSpeechError, match="no longer has the checked files"):
         local_speech.install(SPEC, http=web({"a.onnx": files["a.onnx"]}))
     assert not local_speech.installed(SPEC) and not list(local_speech.model_dir(SPEC).glob("*.part"))
 

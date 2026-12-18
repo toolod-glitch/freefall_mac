@@ -409,11 +409,23 @@ class FakeSTT:
         return " ".join(words[:n])
 
 
+def stt_on_this_computer(config: Config) -> bool:
+    """True when push to talk is transcribed on this computer: the loopback
+    Whisper server or a speech model the brain runs itself."""
+    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
+
+
 def voice_stays_local(config: Config) -> bool:
     """True when speech-to-text is the loopback Whisper server or a speech
     model the brain runs itself ("Voice stays on this Mac"). Live mode, which
-    streams the mic to its model, is refused then."""
-    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
+    streams the mic to its model, is refused then.
+
+    Outskill fix (18 Dec 2026): not when the brain picked the downloaded model
+    itself because the cloud speech-to-text had no key (`stt_auto`, set by
+    cli.serve_notes). That is a fallback for push to talk, not the user's
+    choice to keep their voice here, so Live (Skydive mode) stays allowed and
+    the app does not say "your voice stays on this Mac"."""
+    return stt_on_this_computer(config) and getattr(config, "stt_auto", False) is not True
 
 
 def make_stt(spec: str, config: Config) -> STT:

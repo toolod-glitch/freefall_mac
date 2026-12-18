@@ -34,11 +34,17 @@ struct Keycap: View {
 struct ModeSegments: View {
     @Binding var mode: InputMode
     var driveAllowed: Bool
+    /// Outskill fix (18 Dec 2026): what a click does (AppState.pickMode): a
+    /// Drive click without the Drive consent asks for it instead of being
+    /// ignored in silence. Nil: switch directly (Drive only when allowed).
+    var pick: ((InputMode) -> Void)?
     var body: some View {
         HStack(spacing: 2) {
             ForEach(InputMode.allCases, id: \.self) { m in
                 let disabled = m == .drive && !driveAllowed
-                Button { if !disabled { mode = m } } label: {
+                Button {
+                    if let pick { pick(m) } else if !disabled { mode = m }
+                } label: {
                     Text(m.title)
                         .font(.system(size: 12, weight: mode == m ? .semibold : .regular))
                         .foregroundStyle(disabled ? P.ink3 : P.ink)
@@ -53,7 +59,7 @@ struct ModeSegments: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
+                .help(disabled ? (pick == nil ? "Turn on Allow Drive mode in Settings first" : ModePick.driveNotAllowedHelp) : m.note)
                 .accessibilityLabel(m.title)
                 .accessibilityAddTraits(mode == m ? .isSelected : [])
             }

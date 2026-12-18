@@ -21,9 +21,16 @@ public enum KeyCheck {
         /// Saved without a check: a custom base URL that was not checked, or
         /// a gateway that gave no usable answer.
         case notVerified
+        /// Outskill fix: the company answered, but its free request does not
+        /// look at the key (NVIDIA's /v1/models answers 200 to any key, or to
+        /// none), so only the key's shape was checked. Saved.
+        case shapeOnly
+        /// Outskill fix: the key does not start the way this company's keys do
+        /// (NVIDIA: nvapi-). Not saved unless the user says so.
+        case wrongShape
 
         /// Whether to save without asking again.
-        public var saves: Bool { self == .valid || self == .limited || self == .notVerified }
+        public var saves: Bool { self == .valid || self == .limited || self == .notVerified || self == .shapeOnly }
 
         public var message: String {
             switch self {
@@ -32,6 +39,9 @@ public enum KeyCheck {
             case .refused: return "The company refused this key. Check it and paste it again."
             case .unreachable: return "Could not check the key (no connection?). Save it anyway, or try again."
             case .notVerified: return "Saved in the Keychain, not verified: your custom base URL could not confirm the key."
+            case .shapeOnly:
+                return "Saved in the Keychain. The company answered, but it does not confirm keys for free, so only the key's shape was checked. The first request will tell."
+            case .wrongShape: return "This does not look like a key from this company (see where to get one below). Check it and paste it again."
             }
         }
     }
@@ -43,6 +53,10 @@ public enum KeyCheck {
         let base: String
         let path: String
         let headers: (String) -> [String: String]
+        /// Outskill fix: how this company's keys start (nil: no rule), and
+        /// whether the check request really looks at the key.
+        var keyPrefix: String? = nil
+        var verifiesKey = true
     }
 
     static func route(_ provider: String) -> Route? {
@@ -57,6 +71,13 @@ public enum KeyCheck {
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
+        // Outskill fix: NVIDIA (build.nvidia.com). GET /v1/models with the key
+        // as Bearer, like the others, but NVIDIA answers it without looking at
+        // the key (checked 17 Dec 2026: 200 with no key and with a fake one),
+        // so a 2xx only proves the address; the nvapi- prefix is checked first.
+        case "NVIDIA":
+            return Route(vendor: "nvidia", base: "https://integrate.api.nvidia.com/v1", path: "/models", headers: bearer,
+                         keyPrefix: "nvapi-", verifiesKey: false)
         default: return nil
         }
     }
@@ -131,10 +152,20 @@ public enum KeyCheck {
     /// Runs the check. `send` is the network (URLSession in the app, a stub in tests).
     public static func check(provider: String, key: String, baseURL: String? = nil, allowCleartext: Bool = false,
                              send: (URLRequest) async -> Int?) async -> Verdict {
+        // Outskill fix: a key that does not start like this company's keys is
+        // never sent anywhere (it may be another company's key).
+        if let r = route(provider), let prefix = r.keyPrefix,
+           !key.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(prefix) {
+            return .wrongShape
+        }
         switch plan(provider: provider, key: key, baseURL: baseURL, allowCleartext: allowCleartext) {
         case .none: return .unreachable
         case .saveUnchecked: return .notVerified
-        case .send(let r, let custom): return verdict(status: await send(r), custom: custom)
+        case .send(let r, let custom):
+            let v = verdict(status: await send(r), custom: custom)
+            // Outskill fix: a 2xx from a check that ignores the key proves only the address.
+            if v == .valid, route(provider)?.verifiesKey == false { return .shapeOnly }
+            return v
         }
     }
 }

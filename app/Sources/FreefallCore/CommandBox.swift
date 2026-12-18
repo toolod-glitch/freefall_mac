@@ -82,6 +82,14 @@ public enum CommandBox {
     /// Window origin (bottom-left) of the floating command box: centred,
     /// `gap` under the top of the visible frame (the menu bar), and always
     /// fully inside it.
+    /// Outskill fix (18 Dec 2026): the floating box sits in the top-right corner, under the menu-bar
+    /// icon (like Skydive's box), so it stays out of the middle of the screen while Freefall works.
+    public static func cornerOrigin(size: CGSize, visibleFrame v: CGRect, gap: CGFloat = 12) -> CGPoint {
+        let want = CGRect(x: (v.maxX - size.width - gap).rounded(), y: (v.maxY - size.height - gap).rounded(),
+                          width: size.width, height: size.height)
+        return clamped(want, to: v).origin
+    }
+
     public static func floatingOrigin(size: CGSize, visibleFrame v: CGRect, gap: CGFloat = 12) -> CGPoint {
         let want = CGRect(x: (v.midX - size.width / 2).rounded(), y: (v.maxY - size.height - gap).rounded(),
                           width: size.width, height: size.height)

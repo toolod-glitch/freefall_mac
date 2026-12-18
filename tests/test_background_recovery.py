@@ -20,7 +20,14 @@ import pytest
 from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
-from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
+from freefall.server.dispatch import (
+    BACKGROUND_CLICK_NOTICE,
+    BACKGROUND_CLICK_UNSUPPORTED,
+    CLIPBOARD_NOTICE,
+    MAX_RECOVERIES,
+    RECOVERY_HINTS,
+    recoverable,
+)
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
 from test_server import ack, client, send, until
@@ -112,6 +119,53 @@ def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatc
     assert "click 10 10 did not run (background_focus)" in feedback
     assert RECOVERY_HINTS["background_focus"] in feedback and "Drive mode" in feedback
 
+
+
+def test_background_click_in_chrome_with_nothing_to_press_tells_the_user_and_the_planner(monkeypatch):
+    # Outskill fix (18 Dec 2026): Chrome dropped Background-mode clicks posted
+    # to its process ("Play Again" on play2048.co, 17 tries, no effect, each
+    # acknowledged as done). The macOS client now presses through
+    # Accessibility, and refuses with background_click_unsupported when there
+    # is nothing to press at the point. The user hears why once per task, the
+    # planner is told what to do instead, and the task goes on.
+    as_brain_host(monkeypatch, "macos")
+    seen, said = [], []
+    planner(monkeypatch, [["click 10 10"], ["click 20 20"], ['say "Please switch to Drive"', 'done "asked"']], seen)
+    refusal = (
+        "background_click_unsupported: there is no button, link or field at that point that this browser lets "
+        "Freefall press without the mouse; nothing was clicked. Background mode can't click this here: switch to "
+        "Drive mode for this click"
+    )
+
+    async def run():
+        async with client("background", platform="macos") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="start a new game of 2048")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "click 10 10" and first["mode"] == "background"
+            await refuse(ws, first, refusal)
+            said.append((await until(ws, "say"))["text"])
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == "click 20 20"
+            await refuse(ws, second, refusal)  # the notice is not repeated in the same task
+            rest = (await until(ws, "computer.commands"))["cmds"][0]
+            while rest["line"] != 'done "asked"':
+                if rest["line"].startswith("say"):
+                    said.append(rest["line"])
+                await ack(ws, rest)
+                rest = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, rest)
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    assert said[0] == BACKGROUND_CLICK_NOTICE and said.count(BACKGROUND_CLICK_NOTICE) == 1
+    assert "Drive mode" in BACKGROUND_CLICK_NOTICE and "Chrome" not in BACKGROUND_CLICK_NOTICE
+    feedback = seen[1][1]
+    assert f"click 10 10 did not run ({BACKGROUND_CLICK_UNSUPPORTED})" in feedback
+    assert RECOVERY_HINTS[BACKGROUND_CLICK_UNSUPPORTED] in feedback and "Drive" in feedback
+    assert recoverable(refusal, "background") == RECOVERY_HINTS[BACKGROUND_CLICK_UNSUPPORTED]
+    assert recoverable(refusal, "drive") is None  # Drive never refuses this way; fail closed there
 
 @pytest.mark.parametrize(
     ("first", "sent"),

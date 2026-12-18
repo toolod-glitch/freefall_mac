@@ -8,6 +8,10 @@ import SwiftUI
 /// The states live in `SpeechInstall` (FreefallCore), which is tested.
 /// Used by Settings > Voice and by the Voice step of onboarding.
 final class SpeechModels: ObservableObject {
+    /// Outskill fix (18 Dec 2026): one installer for Settings (Voice and the
+    /// Skydive offer in General), so two panes never download the same model
+    /// at once. Onboarding keeps its own (it renders previews).
+    static let shared = SpeechModels()
     @Published private(set) var flow = SpeechInstall()
     @Published var available = true
     @Published var needsRuntime = false  // this brain has no local-stt extra: nothing to download into
@@ -116,7 +120,7 @@ final class SpeechModels: ObservableObject {
 /// Settings > Voice: who turns speech into text.
 struct SpeechRecognitionSection: View {
     @ObservedObject var state: AppState
-    @StateObject private var models = SpeechModels()
+    @ObservedObject private var models = SpeechModels.shared
 
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
@@ -152,7 +156,7 @@ struct SpeechRecognitionSection: View {
                 switch models.state(m.id) {
                 case .checking, .unavailable: ProgressView().controlSize(.small)
                 case .missing, .failed:
-                    Button("Download") { models.install(m.id) { state.speechModel = m.id } }
+                    Button("Download") { models.install(m.id) { [state] in state.useDownloadedSpeech(m.id) } }
                         .disabled(models.working != nil || models.needsRuntime)
                 case .downloading(let p):
                     ProgressView(value: p).frame(width: 110)
@@ -174,8 +178,49 @@ struct SpeechRecognitionSection: View {
     }
 
     var note: String {
-        state.speechModel.isEmpty
+        if state.speechModel.isEmpty, !state.keyIsSaved("OPENAI_API_KEY"),
+           let ready = LocalSpeechModel.all.first(where: { models.state($0.id) == .ready }) {
+            // Outskill fix (18 Dec 2026): the brain uses a downloaded model by
+            // itself when Cloud has no key (cli.serve_notes), and Live stays on.
+            return "No OpenAI key is saved, so push to talk uses \(ready.name) on this Mac, with no key. "
+                + "Live voice still works. Pick \(ready.name) above to keep your voice on this Mac (Live then stays off)."
+        }
+        return state.speechModel.isEmpty
             ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
             : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
+    }
+}
+
+/// Outskill fix (18 Dec 2026): under the Skydive switch (Settings > General),
+/// the one click that makes push to talk work with no OpenAI key: download
+/// the recommended on-device model. Shown only while push to talk has no
+/// speech to text (SkydiveMode.speechOffer); progress and errors show here.
+struct SkydiveSpeechOffer: View {
+    @ObservedObject var state: AppState
+    @ObservedObject private var models = SpeechModels.shared
+
+    var body: some View {
+        let m = LocalSpeechModel.named(LocalSpeechModel.defaultID) ?? LocalSpeechModel.all[0]
+        let s = models.state(m.id)
+        VStack(alignment: .leading, spacing: 6) {
+            if let offer = SkydiveMode.speechOffer(openAIKey: state.keyIsSaved("OPENAI_API_KEY"), modelState: s,
+                                                   picked: LocalSpeechModel.named(state.speechModel)?.id, model: m) {
+                Text(offer).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+                Button("Download \(m.name) (\(m.size))") {
+                    models.install(m.id) { [state] in state.useDownloadedSpeech(m.id) }
+                }
+                .disabled(models.working != nil || models.needsRuntime || !models.available)
+                .accessibilityHint("Downloads \(m.size) once from Hugging Face, checks every file, then push to talk works with no key")
+            }
+            if case .downloading(let p) = s {
+                HStack(spacing: 8) {
+                    ProgressView(value: p).frame(width: 160)
+                    Text("Downloading \(m.name): \(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
+                    Button("Cancel") { models.cancel() }
+                }
+            }
+            if case .failed(let why) = s { Text(why).font(T.callout).foregroundStyle(.red) }
+        }
+        .onAppear { models.refresh() }
     }
 }

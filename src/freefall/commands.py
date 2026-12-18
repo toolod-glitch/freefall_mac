@@ -713,4 +713,8 @@ def model_space(model: str) -> str:
     name = model.rsplit("/", 1)[-1]
     if re.match(r"(?:qwen3-vl|qwen3\.5|holo-?3(?:\.\d+)?)(?:$|[:-])", name):
         return NORM1000
+    # Outskill fix: NVIDIA Nemotron vision models also answer on a 0-1000 grid.
+    # Measured 17 Dec 2026: read as pixels they hit the right inbox row 0/15 times, on the grid 15/15.
+    if name.startswith("nemotron"):
+        return NORM1000
     return NORM1000 if "gemini" in model else PIXELS

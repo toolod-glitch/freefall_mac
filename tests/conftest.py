@@ -111,6 +111,27 @@ def _no_installed_freefall_app(tmp_path_factory: pytest.TempPathFactory, monkeyp
 
 
 @pytest.fixture(autouse=True)
+def _no_connection_warm_up(monkeypatch: pytest.MonkeyPatch):
+    """Outskill fix (18 Dec 2026): a session opens its model servers' connections ahead of the first
+    request (providers/warmup.py, providers/_http.warm). Tests never build providers for it nor reach
+    a real server: both answer at once. The real functions stay reachable as `.__wrapped__` for the
+    tests of the warm-up itself (tests/test_outskill_speed.py)."""
+    import functools
+
+    from freefall.providers import _http, warmup
+
+    def off(real, answer):
+        @functools.wraps(real)
+        async def quiet(*_a, **_k):
+            return answer
+
+        return quiet
+
+    monkeypatch.setattr(_http, "warm", off(_http.warm, False))
+    monkeypatch.setattr(warmup, "connections", off(warmup.connections, []))
+
+
+@pytest.fixture(autouse=True)
 def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     import brain_host
 

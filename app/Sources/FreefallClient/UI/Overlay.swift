@@ -21,7 +21,7 @@ final class OverlayPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        sharingType = .none
+        sharingType = OverlaySharing.hidden  // Outskill fix (18 Dec 2026)
         setFrame(screen.frame, display: false)
     }
     /// Drive mode lets clicks through this window only while it ignores mouse events.
@@ -258,7 +258,7 @@ public final class OverlayController {
     /// Let the model see Freefall: include the overlay in screen capture.
     public func setVisibleToCapture(_ on: Bool) {
         visibleToCapture = on
-        panels.forEach { $0.sharingType = on ? .readOnly : .none }
+        panels.forEach { $0.sharingType = on ? .readOnly : OverlaySharing.hidden }
     }
 
     /// True when the user lets the model see Freefall: then anything on the
@@ -299,4 +299,15 @@ public final class OverlayController {
             p.ignoresMouseEvents = !overPill
         }
     }
+}
+
+
+/// Outskill fix (18 Dec 2026): Freefall's pointer, arrows and drawings show in screen recordings
+/// (OBS, QuickTime), as Skydive's do. The model still never sees them: its capture filter leaves all
+/// of Freefall's windows out (`Capture.displayFilter`, `OwnWindowFilter`), so `.none` was only a
+/// second guard that also hid them from every recorder. `defaults write ai.freefall.app
+/// overlayInRecordings -bool false` hides them from recordings again.
+public enum OverlaySharing {
+    public static var recordable: Bool { UserDefaults.standard.object(forKey: "overlayInRecordings") as? Bool ?? true }
+    public static var hidden: NSWindow.SharingType { recordable ? .readOnly : .none }
 }

@@ -126,6 +126,26 @@ public enum ModelChoice {
         return !picks.measuredSafeOrder(vendors: keyedProviders.map(\.vendor)).contains(vendor)
     }
 
+    /// Outskill fix (17 Dec 2026, "the Demo trap"): an automatic pick never
+    /// moves a real model to the scripted Demo model. `firstWorking` falls back
+    /// to Demo whenever its checks find nothing (Ollama not running at launch,
+    /// a Codex check that failed), which said nothing about the model the user
+    /// was on, and Demo then forced every session into a dry run. Moving up
+    /// (Demo to a real model, or a better real one) is still allowed.
+    public static func autoPickMayReplace(current: String, with pick: String) -> Bool {
+        guard BrainLaunch.provider(named: pick).scripted else { return true }
+        return BrainLaunch.provider(named: current).scripted
+    }
+
+    /// Outskill fix: whether saved keys alone can judge this provider (the
+    /// quick pick at launch, before the Codex and Ollama checks answer): the
+    /// Demo model or a provider with a key. Local and the ChatGPT plan wait
+    /// for their own check instead of being judged without it.
+    public static func judgedByKeys(provider name: String) -> Bool {
+        let p = BrainLaunch.provider(named: name)
+        return p.scripted || p.keyAccount != nil
+    }
+
     public static func providerAfterSavingKey(current name: String, account: String) -> String? {
         guard BrainLaunch.provider(named: name).scripted else { return nil }
         return BrainLaunch.providers.first { $0.keyAccount == account }?.name

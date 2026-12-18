@@ -47,10 +47,26 @@ HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
+# Outskill fix (18 Dec 2026): the app's Speed setting (Settings > General,
+# Careful / Fast), sent as session.create `speed`. Fast waits at most
+# FAST_SETTLE_S for the screen to change after a click (app_response_timeout_s,
+# 1.5 s by default); Careful and the default keep the configured wait.
+SPEEDS = {"careful", "normal", "fast"}
+FAST_SETTLE_S = 0.6
+
+
+def settle_for(configured: float, speed: str) -> float:
+    """The wait after an action for this session's speed."""
+    return min(configured, FAST_SETTLE_S) if speed == "fast" else configured
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
 WARM_VENDORS = {"chatgpt", "codex"}
+# Outskill fix (18 Dec 2026): HTTP model servers get their connection opened (DNS, TCP, TLS) when a
+# session starts and when the user starts to talk, so the first step of the task does not pay for it
+# (providers/warmup.py). At most once per WARM_EVERY_S: a connection opened that recently is still
+# in the pool (_http.KEEPALIVE_S).
+WARM_EVERY_S = 30.0
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
@@ -308,6 +324,8 @@ class Session:
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
+        self.connecting = None  # Outskill fix (18 Dec 2026): warm_connections() in flight
+        self.connected_at = float("-inf")  # Outskill fix (18 Dec 2026): when warm_connections() last ran
         self.display = 0
         self.live = None
         # Live start attempts so far: a late stop of an older Live reports its
@@ -343,6 +361,7 @@ class Session:
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
         self.last_error = None
         self.capabilities = set()
+        self.speed = "normal"  # Outskill fix (18 Dec 2026): session.create `speed`
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
         # only: the lines hold typed text, and benches read just their own run.
         self.acted: deque[tuple] = deque(maxlen=ACTION_TIMES_KEPT)
@@ -366,6 +385,10 @@ class Session:
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.planning = None  # the Brain of the running task, for draw.event feedback
+        # Outskill fix: the Brain of the running planner task, for what the user types or says while it
+        # works (steer). None for an instant command, a routine replay and between tasks.
+        self.steer_to = None
+        self.late_start = None  # Outskill fix: the request said as the last task ended (start_late)
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
         self.guard_stopped = False
@@ -482,6 +505,10 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        speed = data.get("speed")  # Outskill fix (18 Dec 2026): the app's Speed setting
+        if speed is not None and speed not in SPEEDS:
+            raise ValueError("invalid speed")
+        self.speed = speed or "normal"
         await self.emit(
             "session.created",
             session=self.id,
@@ -500,6 +527,27 @@ class Session:
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
+        self.warm_connections()  # Outskill fix (18 Dec 2026)
+
+    def warm_connections(self) -> None:
+        """Outskill fix (18 Dec 2026): open the planner's, safety checker's and speech-to-text's HTTPS
+        connections in the background (providers/warmup.py), so the first request of the next task finds
+        them ready. Nothing about the screen or the user is sent: one HEAD request per server, no key.
+        Skipped when it ran in the last WARM_EVERY_S, or while one is still in flight."""
+        now = time.monotonic()
+        if now - self.connected_at < WARM_EVERY_S or (self.connecting is not None and not self.connecting.done()):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # no event loop (unit tests that build a session by hand)
+        self.connected_at = now
+        self.connecting = loop.create_task(self._warm_connections())
+
+    async def _warm_connections(self) -> None:
+        from ..providers import warmup
+
+        await warmup.connections(self.cfg)
 
     async def warm_provider(self):
         """Get the configured planner ready while the user is still speaking:
@@ -536,6 +584,8 @@ class Session:
                 self.drop_audio()
                 self.audio_overflow = True
                 return
+            if not self.audio:
+                self.warm_connections()  # Outskill fix (18 Dec 2026): the user started to talk
             self.audio.extend(payload)
             self.feed_early(payload)
             return
@@ -662,7 +712,8 @@ class Session:
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
-                # a task runs (a new task would only be refused as busy).
+                # a task runs. Outskill fix: anything else said while a task
+                # runs steers it (start -> steer) instead of being refused as busy.
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
@@ -801,6 +852,8 @@ class Session:
                     # as speech, with the pointer from its input.audio.end.
                     await self.heard(d["text"])
                 else:
+                    if required:
+                        self.idle()  # Outskill fix: a routine button is never steering: busy as before
                     self.request_pointer = _point(d.get("pointer"))
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
@@ -1006,10 +1059,12 @@ class Session:
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
-                max_seconds=cfg.max_seconds,
+                max_seconds=cfg.seconds_for(self.mode),  # Outskill fix (18 Dec 2026): 600 s in Drive
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
-                app_response_timeout_s=cfg.app_response_timeout_s,
+                motion_frames=cfg.motion_frames,  # Outskill fix (18 Dec 2026)
+                # Outskill fix (18 Dec 2026): Fast waits 0.6 s after a click.
+                app_response_timeout_s=settle_for(cfg.app_response_timeout_s, getattr(self, "speed", "normal")),
                 coordinate_space=cfg.coordinate_space,
                 language=cfg.stt_language,
                 guide=guide,
@@ -1077,6 +1132,47 @@ class Session:
         if self.turn_busy():
             raise ValueError("busy, stop the active task first")
 
+    def steerable(self):
+        """Outskill fix: a planner task the user started is running and can take a new request from
+        them as steering (Brain.steer): not an instant command or a routine replay (steer_to is None
+        for those), not a task an MCP client, Live or a History replay started (those stay busy), not
+        while Live runs (the Live model talks to the user there), a Live act holds the turn or a stop
+        is under way."""
+        # Outskill fix (18 Dec 2026): with Live on, the planner job Live
+        # delegated takes what the user types too (it used to answer "busy").
+        live_job = self.live is not None and getattr(self.live, "_delegated_id", None) == self.current
+        return (
+            self.steer_to is not None
+            and self.job is not None
+            and not self.job.done()
+            and ((self.current in self.user_tasks and self.live is None) or live_job)
+            and not self.acting
+            and not self.stopping
+        )
+
+    async def steer(self, text):
+        """Outskill fix: Skydive lets you talk to it while it works. A request the user types or says
+        in the app while a planner task runs is no longer refused as busy: it goes to the running task,
+        whose next turn plans with it (Brain.steer). A stop word ("stop", "arrête", ...) stops the task
+        instead, typed or spoken, like Esc. Steering never approves anything: every line the model
+        writes after it still goes through the safety gate, and a pending confirmation still waits for
+        the user's own answer."""
+        if is_stop(text):
+            await self.stop()
+            return None
+        if self.live is not None and getattr(self.live, "_delegated_id", None) == self.current:
+            # Outskill fix (18 Dec 2026): Live's job: the Live agent passes it on
+            # and its notes quote it as the latest words (LiveAgent._heard).
+            if not self.live._heard(text):  # "ok" and the like change nothing
+                t = self.tasks.get(self.current) if self.current is not None else None
+                return self.describe(t) if t is not None else None
+        else:
+            self.steer_to.steer(text)
+        log(f"task {self.current}: the user added a request while it ran ({len(text)} characters)")
+        await self.emit("say", text="Got it.")
+        t = self.tasks.get(self.current) if self.current is not None else None
+        return self.describe(t) if t is not None else None
+
     def require_key(self, spec):
         """Raise MissingKey when `spec` needs an API key that is not set."""
         from ..cli import _key_vendor
@@ -1090,6 +1186,11 @@ class Session:
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
+        if user and key is None and provider is None and decider is None and mode in (None, self.mode):
+            if text.strip() and self.steerable():
+                # Outskill fix: the user's new request while a task runs steers it instead of
+                # being refused as busy. MCP and other callers (user=False) still get busy.
+                return await self.steer(text)
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1136,6 +1237,7 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
+        self.steer_to = None if routine else b  # Outskill fix: a routine replay is not steered
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
 
@@ -1222,7 +1324,8 @@ class Session:
         try:
             await self.publish_tasks()
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            # Outskill fix (18 Dec 2026): the mode's limit (600 s in Drive), not always 120 s.
+            async with asyncio.timeout(self.cfg.seconds_for(self.mode)):
                 await self.fresh(allow_held=True)
                 self.planning = b
                 try:
@@ -1234,7 +1337,7 @@ class Session:
                             if self.guard_tripped() or self.stopping:
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
-                            b = self.planning = self.brain(planning=True)
+                            b = self.planning = self.steer_to = self.brain(planning=True)  # Outskill fix: steerable now
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)
@@ -1291,6 +1394,24 @@ class Session:
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+        # Outskill fix: what the user said to this task as it ended, which no turn read (Brain.unheard),
+        # is not dropped: it starts as their next request once this task is over, as if they had said
+        # it a moment later. Not after a stop or a failure. No await from here to the end of the job,
+        # so nothing said after this read can be steered into a finished task.
+        late = b.unheard() if self.steer_to is b else []
+        self.steer_to = None
+        if late and t.id not in self.stopped and not self.stopping:
+            self.late_start = asyncio.create_task(self.start_late(" ".join(late)))
+
+    async def start_late(self, text):
+        """Outskill fix: start a request the user said as the last task ended (see plan()). Runs once
+        that task's job is over; like any request, it steers a task the user started meanwhile."""
+        try:
+            await self.start(text, user=True)
+        except Exception as exc:
+            log(f"a request said as the last task ended did not start: {type(exc).__name__}")
+            with suppress(Exception):
+                await self.emit("error", code="bad_event", message="Invalid event or busy session")
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
@@ -1324,8 +1445,39 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
+        self.steer_to = None  # Outskill fix: an instant command is not steered
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
+
+    # Outskill fix: the instant commands Live runs on the user's own words.
+    # Clicks need a pointer Live does not have; "open X" and "type X" often
+    # name something on screen ("open Priya's email" is an email, not an
+    # app), which only the Live model, seeing the screen, can tell apart.
+    LIVE_INSTANT = {"press": "press", "scroll": "scroll", "repeat": "scroll"}  # intent kind -> line verb
+
+    def live_instant(self, text):
+        """Outskill fix: run one whole Live utterance ("press left", "scroll
+        down", "go back") as an instant command at the end of speech, before
+        the Live model answers: no model round trip, no target lookup. The
+        same task, safety gate and mode as a typed instant command. Returns
+        (task id, its job, the verb its line uses), or None when `text` is not
+        one of LIVE_INSTANT, the turn is taken, or the mode cannot act."""
+        if self.live is None or self.turn_busy() or self.mode == "guide":
+            return None
+        try:
+            self.validate_mode(self.mode)
+        except ValueError:
+            return None
+        front = self.state.get("frontmost_app")
+        app = self.target_app or (front if isinstance(front, str) else None)
+        intent = instant.match(
+            text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
+        )
+        if intent is None or intent.kind not in self.LIVE_INSTANT:
+            return None
+        self.request_pointer = None  # a push-to-talk pointer is stale here: a scroll lands mid-screen
+        d = self.start_instant(text, intent, user=True)
+        return d["task_id"], self.job, self.LIVE_INSTANT[intent.kind]
 
     def pointer_px(self, frame):
         """The pointer sent with this request (push to talk), in `frame`
@@ -1340,7 +1492,7 @@ class Session:
         b = None
         status = "stopped"
         try:
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with asyncio.timeout(self.cfg.seconds_for(self.mode)):  # Outskill fix (18 Dec 2026)
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
                 # Frames held by the app: the newest is from before the hold.
@@ -1419,7 +1571,7 @@ class Session:
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
     async def live_start(self, provider=None, speak=False):
-        from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
+        from ..live import LiveAgent, ProviderGrounder, Resolver, experimental, fallbacks, make_backend
 
         if self.live is not None or self.guard_tripped():
             return
@@ -1461,6 +1613,17 @@ class Session:
                 except ValueError:
                     continue
             candidates.append(alt)
+        # Outskill fix: a Live model marked experimental (full duplex: it sent
+        # no tool calls in testing, while its voice said it had acted) is
+        # skipped unless the brain's config opts in; its fallback starts.
+        skipped = experimental(spec) if getattr(cfg, "live_experimental", False) is not True else None
+        if skipped:
+            candidates = [c for c in candidates[1:] if not experimental(c)]
+            log(f"Live: {redact(spec)} skipped: {skipped} (live_experimental = true to use it)")
+            if not candidates:
+                reason = f"{skipped}; set live_experimental = true in the brain's config to use it"
+                await self.emit("live.state", on=False, provider=redact(spec), error=reason)
+                raise LiveStartError(reason)
         first_reason = ""
         for n, candidate in enumerate(candidates):
             backend = None
@@ -1499,6 +1662,9 @@ class Session:
         self.drop_audio()
         self.audio_overflow = False
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+        if skipped:
+            # Outskill fix: say on screen which model listens instead, and why.
+            await self.emit("say", text=f"{skipped}. Live uses {backend.name} instead.")
         # Listening tells clients to drop pending commands and release held input.
         if not self.turn_busy():
             await self.label("Listening")
@@ -1646,7 +1812,7 @@ class Session:
                 # Live `task stop` tool runs this and must finish it).
                 tools = self.live.cancel_tools()
             self.fresh_after = self.clock.now()
-            for job in (self.transcription, self.job):
+            for job in (self.transcription, self.late_start, self.job):  # Outskill fix: late_start too
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
                     cancelled.append(job)
@@ -1684,6 +1850,10 @@ class Session:
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):
                     await self.warming
+            if self.connecting and not self.connecting.done():
+                self.connecting.cancel()  # Outskill fix (18 Dec 2026): a warm-up still opening
+                with suppress(asyncio.CancelledError):
+                    await self.connecting
             await self.stop(False)
 
     async def call(self, op, **args):

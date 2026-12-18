@@ -1,3 +1,4 @@
+import AppKit
 import FreefallClient
 import FreefallCore
 import SwiftUI
@@ -14,7 +15,9 @@ enum KeyCheckPhase: Equatable {
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"),
+        ("NVIDIA", "NVIDIA"),  // Outskill fix: a free key at build.nvidia.com, so nobody has to pick Demo
+        ("Local", "Ollama"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -53,6 +56,7 @@ extension OnboardingView {
     /// Under the Demo model. Not "nothing leaves this Mac": with a saved key,
     /// speech to text and the safety check still go to that company.
     static let demoLine = "Demo runs on this Mac and never acts. It shows a plan and where it would act. Pick a real model to get work done."
+        + " Until then Freefall stays in Practice mode: nothing is clicked."  // Outskill fix: say the lock plainly
 
     static let firstLookHint = "A dry run with no model, no key and no permission: Freefall turns the words into a "
         + "scroll and shows it. Nothing moves, nothing is captured and nothing leaves this Mac."
@@ -221,8 +225,7 @@ extension OnboardingView {
                        value: showManual ? "Open" : "Closed")
             if showManual {
                 VStack(alignment: .leading, spacing: 10) {
-                    OBSegments(label: "Provider", options: Self.manualProviders,
-                               selection: Binding(get: { state.provider }, set: { pick($0) }))
+                    providerChoices
                     if Self.manualProviders.contains(where: { $0.value == state.provider }) {
                         if state.provider == "Local" {
                             Text(BrainLaunch.localPullHint(model: state.model))
@@ -241,6 +244,20 @@ extension OnboardingView {
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
+            }
+        }
+    }
+
+    /// The manual providers in one row, or two when one does not fit (large
+    /// text, a narrow window). Outskill fix: NVIDIA made it seven.
+    var providerChoices: some View {
+        let selection = Binding(get: { state.provider }, set: { pick($0) })
+        let half = (Self.manualProviders.count + 1) / 2
+        return ViewThatFits(in: .horizontal) {
+            OBSegments(label: "Provider", options: Self.manualProviders, selection: selection)
+            VStack(alignment: .leading, spacing: 6) {
+                OBSegments(label: "Provider", options: Array(Self.manualProviders.prefix(half)), selection: selection)
+                OBSegments(label: "Provider", options: Array(Self.manualProviders.dropFirst(half)), selection: selection)
             }
         }
     }
@@ -275,7 +292,7 @@ extension OnboardingView {
                         .font(.callout).foregroundStyle(verdict.saves ? OB.ok : OB.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .obLabel(verdict.message)
-                    if (verdict == .unreachable || verdict == .refused) && keyDraft.canSave {
+                    if (verdict == .unreachable || verdict == .refused || verdict == .wrongShape) && keyDraft.canSave {
                         Button("Save without checking") {
                             saveKey()
                             if hasKey { keyCheck = .done(.notVerified) }
@@ -289,8 +306,16 @@ extension OnboardingView {
                 Label("Could not save to Keychain. Try again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(OB.ink)
             }
-            Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
-                .font(.callout).foregroundStyle(OB.ink2)
+            // Outskill fix: the exact page, one click away, and how the key starts.
+            HStack(spacing: 10) {
+                Text("Where to get one: \(chosen.keyHint). Kept as \(account) in your login Keychain.")
+                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                if let page = chosen.keyPage {
+                    Button("Get a key") { NSWorkspace.shared.open(page) }
+                        .buttonStyle(OBTextButton(accent: true))
+                        .obControl("Get a \(chosen.name) key", hint: "Opens \(page.host ?? "the key page") in your browser")
+                }
+            }
         }
     }
 

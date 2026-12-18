@@ -49,6 +49,9 @@ public struct ExecOutcome: Sendable {
 /// * dry-run: plans OS events, posts nothing.
 /// * background: AX first (press, focus, insert text, confirm), else
 ///   `CGEventPostToPid` to the target app; the real pointer never moves.
+///   Outskill fix (18 Dec 2026): in Chromium browsers mouse buttons are never
+///   posted to the process (Chromium drops them): AX press or a refusal
+///   (`WebClick`, `background_click_unsupported`).
 /// * drive: real `CGEventPost` to the HID stream (moves the pointer).
 ///
 /// Tracks held keys and buttons and releases them on stop, NACK or crash.
@@ -427,6 +430,12 @@ public final class Executor {
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
         }
+        // Outskill fix (18 Dec 2026): Chromium browsers drop mouse clicks
+        // posted to their process, so none is ever posted there: a left click
+        // goes through Accessibility or is refused (see WebClick).
+        if Self.clickGoesThroughWebAX(planned: planned, preferAX: preferAX, chromium: { isChromiumBrowser(pid) }) {
+            return chromiumClick(cmd, pid: pid, planned: planned, cursor: cursor)
+        }
         let app = AXNode.application(pid: pid)
 
         // AX first.
@@ -465,6 +474,49 @@ public final class Executor {
         var observed: [String: String] = ["pid": String(pid)]
         if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
+    }
+
+    // MARK: - Outskill fix (18 Dec 2026): Background clicks in Chromium browsers
+
+    /// Is this process a Chromium-family browser (Chrome, Edge, Brave, Arc,
+    /// ...)? Replaceable in tests.
+    public var isChromiumBrowser: (pid_t) -> Bool = { pid in
+        WebClick.isChromiumBrowser(bundleID: NSRunningApplication(processIdentifier: pid)?.bundleIdentifier)
+    }
+    /// One AX-only left click at a global point in that browser. Replaceable in tests.
+    public var webClick: (pid_t, CGPoint) -> Result<WebClick.Pressed, WebClick.Refusal> = { WebClick.clickLive(pid: $0, at: $1) }
+
+    /// A Background command that presses a mouse button in a Chromium
+    /// browser never reaches `CGEventPostToPid` (Chromium drops it and the
+    /// click would be reported done). `preferAX` off (only `type #N`'s key
+    /// fallback sets it, and it plans no button) keeps the old path.
+    static func clickGoesThroughWebAX(planned: [OSEvent], preferAX: Bool, chromium: () -> Bool) -> Bool {
+        preferAX && planned.contains(where: { $0.kind == .mouseDown }) && chromium()
+    }
+
+    /// A Background mouse-button command in a Chromium browser: a single
+    /// left click is done through Accessibility (WebClick); anything else, a
+    /// click with keys held, or a point with nothing pressable is refused
+    /// with `background_click_unsupported`. Posts no event and never moves
+    /// the real pointer.
+    func chromiumClick(_ cmd: Command, pid: pid_t, planned: [OSEvent], cursor: CGPoint?) -> ExecOutcome {
+        func refuse(_ why: String) -> ExecOutcome {
+            ExecOutcome(ok: false, error: WebClick.unsupported(why), via: "none", planned: planned, cursor: cursor)
+        }
+        guard case .click(_, _, let button, let count) = cmd, button == .left, count == 1 else {
+            return refuse("this browser takes only single left clicks without the mouse (no double, right or middle "
+                + "clicks, drags or held buttons)")
+        }
+        guard held.isEmpty else { return refuse("a click with keys held down needs the mouse in this browser") }
+        guard let p = cursor else { return refuse("the click has no point") }
+        let t = clock.now()
+        switch webClick(pid, p) {
+        case .success(let pressed):
+            if let field = pressed.focused { lastFocused = field }
+            return ExecOutcome(ok: true, via: pressed.action.via, postedAt: t, observed: pressed.observed, planned: planned, cursor: p)
+        case .failure(let refusal):
+            return refuse(refusal.why)
+        }
     }
 
     /// Press a button-like element, or focus a text element.

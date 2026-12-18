@@ -7,6 +7,8 @@ struct HistoryView: View {
     @ObservedObject var state: AppState
     @ViewState var selection: String?
     @ViewState var query = ""
+    /// Outskill fix: the size the resizable window opens at, and its smallest.
+    static let size = CGSize(width: 780, height: 520)
 
     var filtered: [TaskRecord] {
         Self.filter(state.tasks, matching: query)
@@ -54,7 +56,9 @@ struct HistoryView: View {
             }
         }
         .tint(P.canopy)
-        .frame(width: 780, height: 520)
+        // Outskill fix: resizable window (AppWindows); opens at 780 x 520.
+        .frame(minWidth: Self.size.width, idealWidth: Self.size.width, maxWidth: .infinity,
+               minHeight: Self.size.height, idealHeight: Self.size.height, maxHeight: .infinity)
         .onAppear {
             if selection == nil { selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id }
         }

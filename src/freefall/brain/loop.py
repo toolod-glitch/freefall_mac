@@ -52,6 +52,7 @@ from ..safety.gate import (
     MODIFIER_KEYS,
     SafetyGate,
     Verdict,
+    has_line_break,
     leaves_field_at,
 )
 from ..safety.acting import acting
@@ -60,6 +61,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
+from .motion import clip_images, pick_earlier, shrink, takes_several_images  # Outskill fix (18 Dec 2026)
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
@@ -151,6 +153,18 @@ def keeps_app(
     return False
 
 
+def quick_key_line(cmd: Command) -> bool:
+    """Outskill fix: a line whose effect on screen shows at once, if at all: a key press without
+    Return or Space (they press a focused button, submit a form or load a page) or typing without a
+    line break. After a turn of only these, _settle waits at most BrainConfig.key_settle_s instead of
+    app_response_timeout_s."""
+    if cmd.verb == "press":
+        return not set(cmd.args.get("keys", [])) & FOCUS_KEYS
+    if cmd.verb == "type":
+        return not has_line_break(cmd.args.get("text", ""))
+    return False
+
+
 def sends_keys(cmd: Command) -> bool:
     """A line whose input goes to the app with keyboard focus: type, press
     (key combos included), `type #N`, `press #N` and holding a key. A release
@@ -160,12 +174,19 @@ def sends_keys(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
 
 
+# Outskill fix: the longest steering request (Brain.steer) kept, in characters.
+STEER_MAX_CHARS = 500
+
+
 @dataclass
 class BrainConfig:
     max_turns: int = 6
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # Outskill fix (18 Dec 2026): up to this many frames when the screen is moving (brain/motion.py);
+    # 1 (here) sends one. Config.motion_frames sets it for real runs.
+    motion_frames: int = 1
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
     verify_done: bool = True
@@ -213,6 +234,11 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+    # Outskill fix: after a turn whose actions were only key presses (no Return or Space) and typing (no
+    # line break), _settle waits at most this long for the screen to change, instead of the whole
+    # app_response_timeout_s: those show at once (a 2048 move, a typed word) or not at all (a move the
+    # board refuses). Clicks, Return and other lines still wait the whole app_response_timeout_s.
+    key_settle_s: float = 0.5
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -458,6 +484,14 @@ class Brain:
         self.confirmed: list[str] = []
         self.feedback: list[str] = []
         self.transcript: list[str] = []
+        # Outskill fix: what the user said to this run while it worked (steer), oldest first. The
+        # first _steer_seen of them were in the context of a turn that finished; _steer_planned is
+        # how many the turn being planned has (counted as seen once that turn finishes).
+        self.steered: list[str] = []
+        self._steer_seen = self._steer_planned = 0
+        # Outskill fix: a line other than a key press or typing ran since the last _settle
+        # (key_settle_s applies only when this stays False).
+        self._settle_full_wait = False
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
@@ -511,6 +545,8 @@ class Brain:
         # Areas (changed_rect) that changed on their own during this task, not
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
+        # Outskill fix (18 Dec 2026): half-size copies of the motion frames, by (seq, t).
+        self._motion_cache: dict[tuple[int, float], Frame] = {}
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
 
     # ------------------------------------------------------------------ utils
@@ -566,6 +602,39 @@ class Brain:
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
                 self.task = text
+
+    def steer(self, text: str) -> None:
+        """Outskill fix: the user typed or said something new while this run works (Skydive lets you
+        talk to it mid-task). The words go to the transcript (the "User said (latest last)" line of every
+        later turn's context) and to the next turn's feedback, so the next turn plans with them, and
+        to the gate's context and the done checks (_task_text). Nothing runs because of them: every
+        line the model writes next still goes through the safety gate like any other."""
+        text = " ".join(str(text).split())[:STEER_MAX_CHARS]
+        if not text:
+            return
+        self.transcript.append(text)
+        self.steered.append(text)
+        self.feedback.append(
+            f"The user just said, while you were working: {text!r}. It updates the task: follow it from now "
+            "on (where it differs from the task, it wins; if it asks for something else, do that instead)."
+        )
+        self._log("steer", chars=len(text))
+
+    def unheard(self) -> list[str]:
+        """Outskill fix: what the user said to this run (steer) that no finished turn had in its
+        context: it came during the last turn, or that turn was abandoned (an early done)."""
+        return self.steered[self._steer_seen :]
+
+    def _task_text(self) -> str:
+        """Outskill fix: the task as the gate and the done checks read it, with what the user said to
+        the run since it started (steer). The task alone when they said nothing."""
+        if not self.steered:
+            return self.task
+        return f"{self.task}\nThe user then said (latest last): " + " | ".join(self.steered[-5:])
+
+    def _gate_context(self) -> str:
+        """The context of a line's risk question (safety gate)."""
+        return f"Task: {self._task_text()}\nRecent: {'; '.join(self.confirmed[-4:])}"
 
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
         if not self.cursor or frame.display is None:
@@ -1371,7 +1440,7 @@ class Brain:
             self._done_summary = cmd.args["text"] or "done"
 
         if assessment is None:
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            context = self._gate_context()  # Outskill fix: with what the user said since (steer)
             plan = self._plan(cmd)
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
@@ -1437,7 +1506,7 @@ class Brain:
             # and the user if it asks), then send it without the flag.
             self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
             self._log("fast_path_fallback", line=cmd.raw)
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            context = self._gate_context()  # Outskill fix: with what the user said since (steer)
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
@@ -1475,6 +1544,8 @@ class Brain:
             # no-change check is for the last line that succeeded (#263): its
             # post time, seq and change count always describe that one line.
             self._last_dispatch_t = timing.dispatched_t
+            if not quick_key_line(cmd):
+                self._settle_full_wait = True  # Outskill fix: see BrainConfig.key_settle_s
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
@@ -1703,10 +1774,35 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
+    async def _motion_frames(self, frame: Frame) -> list[Frame]:
+        """Outskill fix (18 Dec 2026): earlier frames for this turn, oldest first and half size, when
+        the screen moved within the last MOTION_WINDOW_S and the provider takes several images;
+        otherwise none. Never fails a turn: any error keeps the single frame."""
+        n = self.cfg.motion_frames
+        if n <= 1 or not takes_several_images(self.provider):
+            return []
+        try:
+            picks = await asyncio.to_thread(pick_earlier, self.ring.latest(64), frame, n)
+            small = []
+            for f in picks:
+                key = (f.seq, f.t)
+                if key not in self._motion_cache:
+                    self._motion_cache[key] = await asyncio.to_thread(shrink, f)
+                small.append(self._motion_cache[key])
+            keep = {(f.seq, f.t) for f in picks}
+            self._motion_cache = {k: v for k, v in self._motion_cache.items() if k in keep}
+            return small
+        except Exception as exc:  # a frame that does not decode: plan from the newest one
+            self._log("motion_frames_failed", error=str(exc)[:200])
+            return []
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        # Outskill fix (18 Dec 2026): a moving screen goes out as a short clip (brain/motion.py).
+        earlier = await self._motion_frames(frame) if len(frames) == 1 else []
+        frames = earlier + frames
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
@@ -1750,6 +1846,7 @@ class Brain:
             tasks_summary=self.tasks.summary(),
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
+            recent=self.tasks.recent_titles(),  # Outskill fix: the game named a request ago
             cursor_px=cursor_px,
             hints=self.hints,
             dry_run=self.cfg.dry_run,
@@ -1758,14 +1855,18 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            earlier=earlier,
         )
+        # Outskill fix: whatever the user said to the run so far is in this context (transcript, feedback).
+        self._steer_planned = len(self.steered)
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
-        images = list(frames) + self.extra_images
+        # Outskill fix (18 Dec 2026): a motion clip's images carry captions (brain/motion.py).
+        images = (clip_images(earlier, frame) if earlier else list(frames)) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(
             self.space,
@@ -1791,6 +1892,7 @@ class Brain:
             request_t=request_t,
             context=logged,
             elements=len(table) if table else 0,
+            motion_frames=[f.seq for f in earlier],  # Outskill fix (18 Dec 2026)
         )
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
@@ -1870,7 +1972,7 @@ class Brain:
                     line_done_t=now,
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                context = self._gate_context()  # Outskill fix: with what the user said since (steer)
                 plan = self._plan(p)
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                 assessments.append(assessment)
@@ -2132,8 +2234,14 @@ class Brain:
         when each frame was captured, that frame counts (ring.shows_after)."""
         no_change = False
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
+            timeout = self.cfg.app_response_timeout_s
+            if not self._settle_full_wait:
+                # Outskill fix: only key presses (no Return or Space) and typing (no line break) ran since
+                # the last settle: they show at once or not at all, so wait at most key_settle_s.
+                timeout = min(timeout, self.cfg.key_settle_s)
+            self._settle_full_wait = False
             changed = await self.ring.wait_change_after(
-                self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
+                self._last_dispatch_t, timeout, client_t=self._last_dispatch_client_t
             )
             moved = self._moved_since_mutation(self._last_posted_client_t)
             if changed is None and not moved and self._last_mutating_cmd is not None:
@@ -2244,7 +2352,7 @@ class Brain:
             return 0.0
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
+            text=f"Task: {self._task_text()}\nExpected effect: everything the task asks for is complete."
             + await self._app_state(frame),
             images=[frame],
         )
@@ -2270,7 +2378,7 @@ class Brain:
             return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
+            text=f"Task: {self._task_text()}\nExpected effect: {summary}" + await self._app_state(frame),
             images=[frame],
         )
         if not answers or answers[0].probability is None:
@@ -2442,10 +2550,20 @@ class Brain:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                 break
             reread = blip_retried = False
+            self._steer_seen = self._steer_planned  # Outskill fix: this turn finished with them in its context
             result.commands += n
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self.unheard() and turn < self.cfg.max_turns:
+                # Outskill fix: the user spoke or typed to this run (steer) after this turn was planned.
+                # Never end on a done, an answer or a question written before the model heard them:
+                # one more turn reads it (a done it writes then is checked as usual).
+                self._done_summary = None
+                await self._settle()
+                if self._after_repeat(changes0, result):
+                    break
+                continue
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -2514,6 +2632,12 @@ class Brain:
                         f"(the latest screenshot does not show the claimed effect; {why})"
                     )
                     break
+                if self.unheard() and turn < self.cfg.max_turns:
+                    # Outskill fix: the user said something while the done was checked: read it first.
+                    self._done_summary = None
+                    if self._after_repeat(changes0, result):
+                        break
+                    continue
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.

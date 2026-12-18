@@ -47,6 +47,10 @@ STATIC_DEFAULTS = (
     ("anthropic", "claude-haiku-5-5"),
     ("gemini", "gemini-3.1-flash-lite"),
     ("deepseek", "deepseek-flash"),
+    # Outskill fix (18 Dec 2026): the free NVIDIA default is Nemotron 3.5 Super
+    # VL 120B (25/25 in our benchmark, Bolt 19/25: it clicked the wrong
+    # look-alike row every time). Bolt stays selectable by name.
+    ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
 )
 
 # Ollama names that take images. Kept in step with ModelChoice.visionHints.

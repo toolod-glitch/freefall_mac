@@ -170,6 +170,8 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    # Outskill fix (18 Dec 2026): input tokens served from the provider's prompt cache, when it says.
+    cached_tokens: int | None = None
     # The reply stopped at the output token limit (max_tokens): its last
     # line may be cut in the middle, so the loop does not run it.
     truncated: bool = False

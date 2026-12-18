@@ -384,6 +384,7 @@ KEY_ENV_FOR = {
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
+    "nvidia": "NVIDIA_API_KEY",  # Outskill fix: an NVIDIA key alone is a usable model in doctor's fixes
 }
 
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
@@ -399,6 +400,7 @@ APP_PROVIDERS = {
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
     "local": "ollama",
+    "nvidia": "nvidia",  # Outskill fix: Settings > Models > NVIDIA (key NVIDIA_API_KEY)
     "demo": "fake",
 }
 # Set by Freefall.app on the brain it starts: the key env var names it supplied
@@ -797,6 +799,7 @@ def cmd_doctor(args) -> int:
         "openrouter",
         "deepseek",
         "vercel",
+        "nvidia",  # Outskill fix: NVIDIA API (build.nvidia.com), NVIDIA_API_KEY
         "openai-compatible",
         "typesafe",
         "deepgram",
@@ -1005,9 +1008,10 @@ async def _run_async(args, cfg: Config) -> int:
         front_app=make_front_app() if live else None,
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
-            max_seconds=cfg.max_seconds,
+            max_seconds=cfg.seconds_for("drive" if live else "dry-run"),  # Outskill fix (18 Dec 2026)
             max_tokens=cfg.max_tokens,
             frames_per_turn=cfg.frames_per_turn,
+            motion_frames=cfg.motion_frames,  # Outskill fix (18 Dec 2026)
             app_response_timeout_s=cfg.app_response_timeout_s,
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,
@@ -1711,15 +1715,34 @@ def serve_notes(cfg: Config) -> list[str]:
         # voice never goes to a company the app did not name.
         notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
         cfg.stt = "deepseek:asr"
+    named_off = "stt" in cfg.named and cfg.stt == "off"
+    keyless = None
     if not _vendor_has_key(cfg, cfg.stt):
         # As the checker above: a speech-to-text without its key is never
         # reported in session.created as a company the app must name (public
         # #1250), and push to talk says to pick a speech model instead.
-        notes.append(
-            f"speech-to-text {cfg.stt} has no key, so push to talk is off until you pick a speech model "
-            "on this computer or give it its key"
-        )
+        keyless = cfg.stt
         cfg.stt = "off"
+    # Outskill fix (18 Dec 2026): push to talk without a cloud key used a
+    # downloaded model only after failing each time (session.transcribe), and
+    # the log said it was off. Now a model already downloaded on this computer
+    # is the speech-to-text from the start (early transcription, warm load),
+    # unless the user turned speech off by name. Marked `stt_auto`: it is not
+    # the "voice stays on this Mac" choice, so Live (Skydive mode) stays on.
+    from .audio import local_speech
+
+    auto = local_speech.downloaded() if cfg.stt == "off" and not named_off else None
+    if auto:
+        why = f"speech-to-text {keyless} has no key" if keyless else "no hosted speech-to-text was picked"
+        notes.append(
+            f"{why}, so push to talk uses {auto} on this computer (no key; your voice is not sent to be transcribed)"
+        )
+        cfg.stt, cfg.stt_auto = auto, True
+    elif keyless:
+        notes.append(
+            f"speech-to-text {keyless} has no key, so push to talk is off until you pick a speech model "
+            f"on this computer (Settings > Voice > Download {local_speech.DEFAULT}) or give it its key"
+        )
     from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):
