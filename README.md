@@ -1,120 +1,155 @@
-<h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/freefall-logo-light.png">
-    <img src="assets/freefall-logo-light.png" alt="Freefall" width="320">
-  </picture>
-</h1>
+<h1 align="center">freefall_mac</h1>
 
 <p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
+  <img src="https://img.shields.io/badge/Apple%20silicon-required-black" alt="Apple silicon required">
+  <img src="https://img.shields.io/badge/based%20on-Freefall%200.3.0-555" alt="Based on Freefall 0.3.0">
 </p>
 
-<p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
+<p align="center"><b>A free, open source alternative to OpenAI Skydive for the Mac. Talk or type, and it clicks, types and points for you.</b></p>
 
-<p align="center">
-  <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
-</p>
+freefall_mac is Outskill's fork of [Freefall](https://github.com/walidboulanouar/freefall), the open source voice and screen agent for macOS made by [Walid Boulanouar](https://github.com/walidboulanouar) and released under the MIT licence. Freefall did most of the work. This fork fixes what got in the way when we used it end to end on a fresh Mac with a free NVIDIA key: setup, permissions, voice, called-out moves, clicks on busy web pages, and Guide mode.
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+It is free to run. The only limit is the free NVIDIA key, at about 40 requests a minute. There is no subscription and no weekly cap.
+
+- [What this fork changes](#what-this-fork-changes)
+- [Install](#install)
+- [First run](#first-run)
+- [Using it](#using-it)
+- [Keys and configuration](#keys-and-configuration)
+- [Privacy and safety](#privacy-and-safety)
+- [Known limitations](#known-limitations)
+- [Development](#development)
+- [Credits and licence](#credits-and-licence)
+- [Freefall reference documentation](#freefall-reference-documentation)
+
+## What this fork changes
+
+Each row comes from side-by-side runs of Freefall 0.3.0 and freefall_mac on the same Mac, with NVIDIA's free model. The full list is in [CHANGELOG.md](CHANGELOG.md).
+
+| Area | Freefall 0.3.0 | freefall_mac |
+|---|---|---|
+| Setup | NVIDIA is not in the provider list, and Skip quietly switches to Demo mode, where nothing is clicked. | NVIDIA is in the list with the best tested free model filled in, so a free key works from the first screen. |
+| Permissions | The app closes itself after a permission is granted. | All permissions on one page. **Restart Freefall now** brings you back to the same step. Optional Input Monitoring lets it stop the moment you take over. |
+| Voice | The speech model download can fail, and the app does not notice a model already on the Mac. | The voice step checks for an on-device model first and says when it is ready. |
+| Live voice | Talking while it works can stop the task halfway or send it somewhere else. | It keeps going between steps, ignores a quick "mm-hm", and switches when you say "no wait, the other one". |
+| Called-out moves | Moves are repeated for about half a minute; "play it yourself" presses only Left. | Every move is pressed exactly once, in order: 11 moves in about 0.4 s in our test. |
+| Web pages | Clicks on busy pages (moving ads, Gmail) are refused. | Clicks land on busy pages, including through moving ads. |
+| Guide | One marker per answer in our runs. | Numbered step badges on every target it mentions, several pointers at once, and marks that show up in screen recordings. |
+| Models | A fixed default model for each provider. | Whichever key you paste, it picks the model that did best in our tests. For the free NVIDIA key that is Nemotron 3.5 Super VL, which finished 25 of 25 test tasks. |
+| App window | A minimized window is hard to get back. | One click on the menu-bar icon restores it. The command box can be resized, sits in the top-right corner, and hands the keyboard back to the app you were using. |
+| Updates | Checks the official Freefall releases. | Off, so the official installer never replaces the fork. New versions come from this repository. |
 
 ## Install
 
-macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+**Requirements**
 
-<p>
-  <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
-</p>
+- macOS 14 or later on Apple silicon.
+- Apple's Command Line Tools with Swift 6 (`xcode-select --install`).
+- Python 3.11 or later. If you don't have it, install [uv](https://docs.astral.sh/uv/) and the installer uses uv's Python.
+- A free NVIDIA API key from [build.nvidia.com](https://build.nvidia.com/settings/api-keys). Any other supported provider works too.
 
-<p align="center">
-  <sub>Special thanks to</sub><br>
-  <a href="https://looot.ai/?utm_source=freefall&utm_medium=readme&utm_campaign=sponsor&utm_content=readme-top">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/looot-banner-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="assets/sponsors/looot-banner-light.png">
-      <img src="assets/sponsors/looot-banner-light.png" width="640" alt="looot: Give your agent a wallet. 4,500+ APIs to spend it on. Start with $2 free.">
-    </picture>
-  </a><br>
-  <a href="https://github.com/loootai/looot">Star looot on GitHub</a>
-</p>
-
-One line in Terminal (checks the SHA-256 before it installs anything, no sudo):
+**Build and open the app**
 
 ```bash
-curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
+git clone https://github.com/toolod-glitch/freefall_mac.git
+cd freefall_mac
+scripts/install.sh --open
 ```
 
-Homebrew is not published yet. Use the one-line installer or the DMG above.
+The installer puts the Python brain in `.venv` inside the folder, builds the app into `app/build/`, and writes one small file that tells the app where its brain is (`~/Library/Application Support/Freefall/brain.json`). Nothing is installed system-wide, and no key is asked for. A first build takes a few minutes. The app is signed with a stable local identity, so macOS keeps its permissions when you rebuild.
 
-From source (needs the Command Line Tools, `xcode-select --install`, no Xcode, and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
+> **Already have the official Freefall?** Quit it first and run one at a time. Both apps use the bundle id `ai.freefall.app`, the same settings folder and the same brain port (8765).
+
+## First run
+
+1. **Pick your agent.** Choose the **NVIDIA** tab and paste your key. The model is already filled in. The key goes into your login Keychain, not into a file.
+2. **What is sent, and to whom.** Read the screen and click **I understand**.
+3. **Permissions.** Turn on Accessibility, Screen Recording and Microphone. When macOS needs the app restarted, click **Restart Freefall now**; you come straight back to this step. Input Monitoring is optional. Wait for **All allowed**.
+4. **Voice.** Pick **Parakeet v3** (670 MB). Speech is turned into text on your Mac.
+5. **Try it safely.** Click **Done**.
+
+## Using it
+
+Open the command box from the menu-bar icon, or with **⇧⌘Space** from any app. Type a request and press Return, or hold **⌃Space** and talk.
+
+| Mode | What it does |
+|---|---|
+| Dry-run | Plans and shows where it would act. Posts nothing. |
+| Background | Works inside the target app while your pointer stays put. |
+| Drive | Uses your real mouse and keyboard. Asks once before it is first used. Move the mouse to take over. |
+| Guide | Explains, points and draws numbered steps on your screen. Never clicks. |
+
+Examples from our test run:
+
+```text
+open play2048.co
+Left down left up left down right up, left, down, right.
+Can you actually play the game yourself? You can do better than that.
+Open System Settings and go to Appearance.
+How do I turn on dark mode and change the accent colour?     (Guide)
+Show me how to star this project and download its code.      (Guide)
+```
+
+**Esc twice stops everything, at any time.** It also stops the moment you touch the mouse or keyboard while it works. It asks before sending, deleting, paying or entering a password.
+
+## Keys and configuration
+
+- **The app** keeps the key you paste during onboarding in your login Keychain and passes it only to the brain it starts. It never writes keys to a file.
+- **The command line** reads keys from environment variables at call time. Copy [`.env.example`](.env.example) to `.env`, fill in only what you use, and load it into your shell:
+
+  ```bash
+  cp .env.example .env
+  set -a; . ./.env; set +a
+  .venv/bin/freefall doctor
+  ```
+
+- `.env` is ignored by git. Never commit it, paste a key into a chat or show one on screen. If a key was ever exposed, revoke it at the provider and make a new one.
+- The default model for an NVIDIA key is `nvidia/nemotron-3.5-super-vl-120b-a12b` at `https://integrate.api.nvidia.com/v1`. Any `Config` field can be overridden as `FREEFALL_<FIELD>`, for example `FREEFALL_PROVIDER`.
+
+## Privacy and safety
+
+- While it works, pictures of your screen go to the model provider you chose (NVIDIA by default). Close anything private first: bank tabs, personal messages, client files. **Private mode** sends one app only.
+- Your voice stays on your Mac when you use an on-device speech model such as Parakeet v3.
+- Password field values are never read, and the focused password field is blacked out before any frame is sent.
+- There is no telemetry. Logs stay on your Mac.
+
+The full policy is in [SECURITY.md](SECURITY.md) and in [What leaves your computer](#what-leaves-your-computer) and [Safety](#safety) below.
+
+## Known limitations
+
+freefall_mac is still being improved, and every update is published here.
+
+- **Busy web apps.** In Gmail it can fill in the subject and the message, then reopen the same compose page instead of filling in the recipient. Nothing is sent.
+- **Multi-step browsing.** On GitHub Trending it can open the top project and then keep going back to the list.
+- **Playing on its own.** "Go as fast as you possibly can" in 2048 stalled at about 120 points in our test. Moves you call out are fast and exact.
+- **Guide marks** can land one row off. Check where a mark points before you click.
+- **Keychain prompts.** macOS may ask more than once whether freefall_mac can use its saved key. Choose **Always Allow**.
+
+**Next:** faster autonomous game play, Gmail and other busy web apps, and Live voice tested with a free Gemini key.
+
+## Development
 
 ```bash
-git clone https://github.com/walidboulanouar/freefall && cd freefall
-make app                      # Python brain in .venv + Freefall.app, one command
-open app/build/Freefall.app
+.venv/bin/python -m pytest -q                      # Python brain
+app/scripts/test.sh --build-system native          # Swift app (Command Line Tools)
 ```
 
-**First open of the DMG.** Freefall is not signed with an Apple Developer ID yet, so macOS blocks the first open:
+Run the Swift tests with the app's brain stopped: `BrainProcessTests` checks port 8765 and fails while a brain is using it. The fork's own tests are `tests/test_outskill_*.py`, `tests/test_motion_frames.py` and the Swift files under `app/Tests` added in this fork. See [CONTRIBUTING.md](CONTRIBUTING.md) for the merge gate.
 
-1. Drag Freefall to Applications and open it once. macOS says it cannot check it.
-2. Open System Settings > Privacy & Security and click **Open Anyway** (on macOS 14 you can instead right-click the app and choose **Open**).
+## Credits and licence
 
-Once is enough. The one-line installer skips this step: it checks the download against the release's `SHA256SUMS` first and only then clears the quarantine flag on Freefall.app.
+- **Freefall** by [Walid Boulanouar](https://github.com/walidboulanouar): [github.com/walidboulanouar/freefall](https://github.com/walidboulanouar/freefall). The design, the brain, the app and nearly all of the code are his.
+- **freefall_mac** changes by Outskill.
 
-The app starts its own brain. Before you pick anything, **See it work first** on the first page runs "scroll down" as a dry run: no model, no key, no permission; nothing is captured and nothing leaves your Mac. Onboarding then asks for three permissions, lets you pick a model and paste its key (saved in your login Keychain), tells you plainly what it will send and to whom (see [What leaves your computer](#what-leaves-your-computer)), then runs a **dry run**: Freefall plans steps on your real screen and shows where it would act, and clicks nothing. No key yet? Pick **Demo**, a scripted model that needs no key and no network.
+Both are released under the [MIT licence](LICENSE). The original copyright notice is kept in [LICENSE](LICENSE), as the licence requires.
 
-### Install with an AI agent
+---
 
-You can ask an AI coding agent to install Freefall. The agent can download and build it; only you can grant macOS permissions, and they must go to **Freefall**, not to the agent's terminal or editor. A permission granted to Terminal, iTerm, Ghostty, Cursor or VS Code does nothing for Freefall.app.
+## Freefall reference documentation
 
-Steps for the agent:
-
-```bash
-curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh      # checks the SHA-256, installs Freefall.app, opens it
-# or, from source:
-git clone https://github.com/walidboulanouar/freefall && cd freefall && make app && open app/build/Freefall.app
-```
-
-Steps for you, in the Freefall window that opens:
-
-1. Pick a model and paste its key, or pick **Demo** (no key) or **Local** (Ollama on this Mac).
-2. Read what is sent and to whom, and accept.
-3. Turn on **Freefall** under System Settings > Privacy & Security > Screen & System Audio Recording, then Accessibility (on macOS 27.3 and later this page is called System & App Protection Override), then Microphone. After Screen Recording, choose **Quit & Reopen**.
-4. Hold the talk shortcut (⌃Space by default) and speak, or click the menu bar icon and type.
-
-Then the agent checks what Freefall.app itself is missing:
-
-```bash
-cat ~/Library/Application\ Support/Freefall/readiness.json   # an empty problems list when ready
-make doctor                                                  # source checkout only
-```
-
-The app writes `readiness.json` when it opens and on every request (permissions, whether the model key is saved, the talk shortcut; never a key or your text). In `make doctor`, the section **Freefall.app's own permissions** is the one that counts; the permissions at the top belong to the terminal and matter only for `freefall run` there. If a request does nothing, the answer card names the missing permission and where to turn it on.
-
-**Linux x86_64 preview.** The one-line installer puts the AppImage in `~/.local/bin/freefall`. Running it without arguments checks the connection and exits. For a downloaded AppImage, run `chmod +x Freefall-linux-x86_64.AppImage` and replace `freefall` below with `./Freefall-linux-x86_64.AppImage`.
-
-To try the offline demo with a simulated screen, use two terminals. Start with no other Freefall brain running.
-
-1. Run `freefall brain --provider fake:demo --decider local` in the first terminal. Wait for `brain listening` and check that it says `provider=fake:demo`.
-2. Run `freefall client --fake --mode dry-run --text hi` in the second. Look for `ok=true` and a dry-run message. The `--fake` flag simulates the desktop. The first command selects the offline model.
-3. Press Ctrl+C in the first terminal to stop the brain.
-
-**Python CLI.** With the Python CLI installed, run `freefall run --provider fake:demo --decider local --text hi`. If the demo's usual click falls outside the screenshot, it uses the center instead.
-
-Terminal only, no app:
-
-```bash
-make demo                     # scripted dry run, no key needed
-make doctor                   # what is missing, and how to fix it, in plain words
-```
-
-To test provider access, run `freefall doctor --ping`. This sends a short text request to each
-supported provider with a key and may incur charges. It uses your configured model for a matching
-text provider and defaults for the others. To test just one model, use
-`freefall doctor --ping --ping-spec gemini:YOUR_MODEL_ID`. A ping that returns no text within
-20 tokens is inconclusive about model access and appears as a failed check.
+The sections below are Freefall 0.3.0's own documentation, kept because they describe the code base this fork is built on, with notes where the fork behaves differently. Download links in them install the **official Freefall**, not freefall_mac. To install freefall_mac, use [Install](#install) above.
 
 ## How it works
 
@@ -552,26 +587,3 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 **Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
 
 <a id="intel-mac"></a>**Intel Mac?** Not supported in v0.2.0, and not tested. `Freefall-macOS.dmg` is built for Apple silicon only. A source install (`make app`) stops at the `cryptography` package: since version 49 it ships no ready-made wheel for Intel Macs, so pip builds it, which needs a Rust toolchain and OpenSSL 3 (macOS only has LibreSSL). Freefall does not pin an older `cryptography` because those versions have known security advisories. To try anyway, at your own risk: install Rust with [rustup](https://rustup.rs) and OpenSSL 3 (for example Homebrew's `openssl@3` formula), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app` (the [cryptography install docs](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) have the details). Other parts may still not work on an Intel Mac.
-
-## Roadmap
-
-- Signed and notarized app downloads, so you do not need to build the app yourself.
-- MCP server: more tools and remote brains.
-- More providers and decision backends.
-- Published latency benchmarks across models.
-
-## Contributing
-
-Pull requests are welcome. Tests run offline with no network and no real input. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the rules that keep this safe to run on people's machines.
-
-**How we review contributions.** Every change is reviewed by the maintainer before it lands. Since 15 December 2026, outside pull requests are not merged as they are: we port the change into our own tree with its tests, name the pull request in the commit and add its author as a co-author. Nothing lands unless `make ci` passes (every test offline, secret scan, dependency audit, workflow policy). The safety gate still asks before sends, deletes, purchases, payments and credentials, and no answer means no. Details in [CONTRIBUTING.md](CONTRIBUTING.md#how-we-review-contributions).
-
-```bash
-make test                     # Python tests, then Swift tests (CI runs the same on macOS)
-```
-
-## License
-
-MIT. See [LICENSE](LICENSE).
-
-The optional pointer lane talks to [Dexter-1 0.8B](https://huggingface.co/SteelmanLabs/Dexter-1-0.8B) by Steelman Labs, whose model and [server code](https://github.com/Steelman-Labs/dexter) are licensed under Apache 2.0. Neither is bundled; you run the server yourself.

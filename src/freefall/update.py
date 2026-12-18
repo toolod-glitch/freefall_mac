@@ -52,7 +52,7 @@ FEED_REPO = "walidboulanouar/freefall"
 UPDATES_ENABLED = False
 FORK_UPDATES_MESSAGE = (
     "Updates are off in this build of Freefall (the Outskill fork), so it never installs the official "
-    "Freefall over it. New versions come from the Outskill GitHub repo."
+    "Freefall over it. New versions come from the Outskill GitHub repo: github.com/toolod-glitch/freefall_mac."
 )
 USER_AGENT = "Freefall-update-check"
 TIMEOUT = 10.0  # seconds per connect and per read

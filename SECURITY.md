@@ -4,7 +4,7 @@ Freefall can see your screen and, in `--live` mode, control your mouse and keybo
 
 ## Reporting a vulnerability
 
-Please report privately to the maintainers (open a private security advisory on the repository once it is public). Do not open a public issue for vulnerabilities. We aim to reply within 7 days.
+This is freefall_mac, Outskill's fork of Freefall. Report a vulnerability privately with a [security advisory on this repository](https://github.com/toolod-glitch/freefall_mac/security/advisories/new). Do not open a public issue for vulnerabilities. If the problem is also in Freefall itself, report it to [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) as well. We aim to reply within 7 days.
 
 ## What the project guarantees
 

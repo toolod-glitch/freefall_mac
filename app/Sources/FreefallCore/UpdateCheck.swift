@@ -17,7 +17,7 @@ public enum UpdateCheck {
     /// it was (UpdateController.updatesEnabled = true in tests).
     public static let enabled = false
     public static let offNote = "Updates are off in this build of Freefall (the Outskill fork), so it never installs "
-        + "the official Freefall over it. New versions come from the Outskill GitHub repo."
+        + "the official Freefall over it. New versions come from the Outskill GitHub repo: github.com/toolod-glitch/freefall_mac."
 
     // MARK: - Versions
 

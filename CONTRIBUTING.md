@@ -2,6 +2,8 @@
 
 Thanks for helping. A few rules keep this project safe to run on people's machines.
 
+This is freefall_mac, Outskill's fork of [Freefall](https://github.com/walidboulanouar/freefall). Open issues and pull requests for the fork at [toolod-glitch/freefall_mac](https://github.com/toolod-glitch/freefall_mac). A fix that applies to Freefall itself is best sent upstream too. Record every user-visible change in [CHANGELOG.md](CHANGELOG.md).
+
 ## Setup
 
 ```bash
