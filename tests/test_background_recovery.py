@@ -120,7 +120,6 @@ def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatc
     assert RECOVERY_HINTS["background_focus"] in feedback and "Drive mode" in feedback
 
 
-
 def test_background_click_in_chrome_with_nothing_to_press_tells_the_user_and_the_planner(monkeypatch):
     # Outskill fix (18 Dec 2026): Chrome dropped Background-mode clicks posted
     # to its process ("Play Again" on play2048.co, 17 tries, no effect, each
@@ -166,6 +165,7 @@ def test_background_click_in_chrome_with_nothing_to_press_tells_the_user_and_the
     assert RECOVERY_HINTS[BACKGROUND_CLICK_UNSUPPORTED] in feedback and "Drive" in feedback
     assert recoverable(refusal, "background") == RECOVERY_HINTS[BACKGROUND_CLICK_UNSUPPORTED]
     assert recoverable(refusal, "drive") is None  # Drive never refuses this way; fail closed there
+
 
 @pytest.mark.parametrize(
     ("first", "sent"),

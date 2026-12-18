@@ -21,6 +21,11 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     exe = root / "clients/target/release/freefall-windows.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"fixture")
+    # The DLL import check (scripts/ci/check_msi.py) has its own tests; this one covers the checkout paths,
+    # so the fake checkout gets a check that passes.
+    checker = root / "scripts/ci/check_msi.py"
+    checker.parent.mkdir(parents=True)
+    checker.write_text("# stand-in: the import check passes\n")
     stage = script.parent / "out/stage"
     stage.mkdir(parents=True)
     stale = stage / "stale.txt"

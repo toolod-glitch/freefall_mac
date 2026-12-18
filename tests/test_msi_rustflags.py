@@ -21,6 +21,11 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     client = tmp_path / "clients/target/release/freefall-windows.exe"
     client.parent.mkdir(parents=True)
     client.write_bytes(b"fixture")
+    # The DLL import check (scripts/ci/check_msi.py) has its own tests; this one covers RUSTFLAGS,
+    # so the fake checkout gets a check that passes.
+    checker = tmp_path / "scripts/ci/check_msi.py"
+    checker.parent.mkdir(parents=True)
+    checker.write_text("# stand-in: the import check passes\n")
     env = dict(os.environ, CARGO_OUTCOME=outcome)
     if original is None:
         env.pop("RUSTFLAGS", None)

@@ -29,6 +29,15 @@ pub enum Capture {
     App,
 }
 
+/// The app's Speed setting (session.create `speed`); absent means normal.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Speed {
+    Careful,
+    Normal,
+    Fast,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Display {
@@ -65,6 +74,10 @@ pub struct SessionCreate {
     pub platform: Option<Platform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_notes: Option<bool>,
+    /// The app's Speed setting. fast: wait at most 0.6 s for the screen to
+    /// change after a click. Absent: normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<Speed>,
     /// The app that started the brain proves its owner token with a fresh
     /// nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce); the
     /// token itself never crosses the socket.

@@ -253,7 +253,7 @@ def _number_words(words: list[str]) -> str | None:
 
 
 def _spoken_link(rest: str) -> str | None:
-    """"play 2048 dot co" / "play two thousand forty eight dot co" / "play 2048.co" -> https://play2048.co."""
+    """ "play 2048 dot co" / "play two thousand forty eight dot co" / "play 2048.co" -> https://play2048.co."""
     if len(rest) > 120:  # an address is short; long pasted text never pays for this
         return None
     toks = rest.strip().rstrip("!?").removesuffix(".").split()  # single spaces: the regexes stay linear
@@ -287,7 +287,7 @@ def _spoken_link(rest: str) -> str | None:
 
 
 def _glued_open(request: str) -> str | None:
-    """"OpenPlay2048.co" -> https://play2048.co. A site whose own name starts
+    """ "OpenPlay2048.co" -> https://play2048.co. A site whose own name starts
     with "open" (openai.com) keeps it; the rest of the word must be a real
     address of 3 letters or more before its first dot."""
     m = re.fullmatch(r"(open)([a-z0-9]\S*?)\.?", request.strip().rstrip("!?"), re.I)

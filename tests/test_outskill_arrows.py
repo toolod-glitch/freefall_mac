@@ -1,4 +1,5 @@
 """Outskill fix (18 Dec 2026): arrow call-outs are separate presses, in order."""
+
 from freefall import instant
 
 
@@ -77,4 +78,4 @@ def test_apps_files_full_links_and_other_verbs_unchanged():
     assert _sent('open "Notes.app"') == 'open "Notes.app"'
     assert _sent('open "invoice_07.pdf"') == 'open "invoice_07.pdf"'
     assert _sent('open "https://example.com"') == 'open "https://example.com"'
-    assert _sent('press left') == 'press left'
+    assert _sent("press left") == "press left"

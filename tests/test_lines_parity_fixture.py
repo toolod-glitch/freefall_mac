@@ -18,6 +18,8 @@ import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
+import pytest
+
 from brain_host import as_brain_host
 
 from freefall import commands as c
@@ -218,6 +220,11 @@ def test_element_tables_and_stores_are_the_same():
         assert _jsonable(got) == case["out"], case["in"]
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32",
+    reason="macOS key codes in the fixture; fails on Windows in Freefall 0.3.0's own CI as well (upstream issue); freefall_mac targets macOS",
+    strict=False,
+)
 def test_event_plans_and_mappings_are_the_same():
     from freefall.act import events
     from freefall.act.mapping import Mapping

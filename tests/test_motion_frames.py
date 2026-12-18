@@ -114,8 +114,10 @@ def test_context_numbers_the_clip_and_names_the_image_for_coordinates():
     assert "Images 1-2 are the same screen a moment earlier, oldest first" in note
     assert "image 1 0.5 s and image 2 0.2 s before image 3" in note
     assert "write every X Y for image 3" in note and "do not write out positions" in note
-    assert "2x smaller" in motion_note([shrink(Frame(shot(100, size=(1280, 800)), 1280, 800, 4.6))], frames[2].__class__(
-        frames[2].jpeg, 1280, 800, 5.0))
+    assert "2x smaller" in motion_note(
+        [shrink(Frame(shot(100, size=(1280, 800)), 1280, 800, 4.6))],
+        frames[2].__class__(frames[2].jpeg, 1280, 800, 5.0),
+    )
     ctx = build_context(
         task="t", frame=frames[2], turn=1, max_turns=3, held="none", confirmed=[], feedback=[], earlier=frames[:2]
     )

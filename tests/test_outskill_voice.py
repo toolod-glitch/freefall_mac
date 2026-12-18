@@ -183,7 +183,13 @@ def test_spoken_numbers():
 def test_the_2048_call_outs_are_still_separate_presses():
     intent = instant.match("Left, down, left, up, left, down, right.", platform="macos")
     assert intent.kind == "press" and [s[0] for s in intent.steps] == [
-        "left", "down", "left", "up", "left", "down", "right"
+        "left",
+        "down",
+        "left",
+        "up",
+        "left",
+        "down",
+        "right",
     ]
 
 
@@ -280,8 +286,9 @@ def _hub(monkeypatch, tmp_path, served, *, length_header=True):
 
     good = {"config.json": b"c" * 131, "enc.onnx": b"e" * 4000}
     files = {n: (n, len(d), hashlib.sha256(d).hexdigest()) for n, d in good.items()}
-    model = local_speech.LocalModel("hub-test", "org/m", "pinned", files, "nemo-conformer-tdt", "int8",
-                                    fallbacks=("older", "oldest"))
+    model = local_speech.LocalModel(
+        "hub-test", "org/m", "pinned", files, "nemo-conformer-tdt", "int8", fallbacks=("older", "oldest")
+    )
     monkeypatch.setitem(local_speech.MODELS, "parakeet:v3", model)
     monkeypatch.setattr(local_speech, "other_copies", lambda: [])
     monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
@@ -321,7 +328,9 @@ def test_a_replaced_file_is_skipped_by_its_size_and_never_accepted(monkeypatch, 
 
 def test_when_no_revision_has_the_files_the_error_says_so_in_plain_words(monkeypatch, tmp_path):
     _, _, http = _hub(monkeypatch, tmp_path, {})
-    with pytest.raises(local_speech.LocalSpeechError, match="Hugging Face no longer has the checked files of parakeet:v3"):
+    with pytest.raises(
+        local_speech.LocalSpeechError, match="Hugging Face no longer has the checked files of parakeet:v3"
+    ):
         local_speech.install("parakeet:v3", http=http)
     assert not local_speech.installed("parakeet:v3")
     assert not list(local_speech.model_dir("parakeet:v3").glob("*.part"))

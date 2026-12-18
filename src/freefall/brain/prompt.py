@@ -150,7 +150,9 @@ GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 
 
 # Outskill fix: see build_context().
 KEYBOARD_GAME = re.compile(r"\b(2048|tetris|snake|arrow[- ]keys?|keyboard game)\b", re.I)
-GMAIL_DRAFT = re.compile(r"\bgmail\b.*\b(write|compose|draft|new email|email to)\b|\b(write|compose|draft)\b.*\bgmail\b", re.I | re.S)
+GMAIL_DRAFT = re.compile(
+    r"\bgmail\b.*\b(write|compose|draft|new email|email to)\b|\b(write|compose|draft)\b.*\bgmail\b", re.I | re.S
+)
 GMAIL_DRAFT_TIP = (
     'Tip: start a new Gmail email in one step: open "https://mail.google.com/mail/?view=cm&fs=1&to=ADDRESS&su=SUBJECT&body=BODY" '
     "(encode spaces as %20), then make any edits. Never send without the user's confirmation."
@@ -423,7 +425,7 @@ def build_context(
         # Outskill fix (18 Dec 2026): Guide showed one pointer, or none. Mark every step that is on screen.
         lines.append(
             "Show the whole answer on screen, not only its first step: start with clear, then after the answer "
-            "put a numbered step K X Y \"label\" badge (with keep) on every target of your steps that is visible "
+            'put a numbered step K X Y "label" badge (with keep) on every target of your steps that is visible '
             "in the screenshot, and a box or arrow (with keep) on anything else the answer names that is visible. "
             "When two or more of them are visible, draw two to six marks, never just one. Point at step 1 last."
         )

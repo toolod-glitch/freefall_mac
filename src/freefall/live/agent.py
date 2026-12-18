@@ -284,7 +284,9 @@ CONTINUE_QUIET_S = 0.4  # the model said nothing and called nothing for this lon
 CONTINUE_QUIET_MAX_S = 10.0  # a model still talking after this long is not waited for
 ACT_FRAME_HOLD_S = 2.0  # longest an act batch holds frames back (_hold_for_act)
 MID_ACTION_WAIT_S = 0.4  # longest wait for a frame captured after an action settled
-ACT_NEXT = "Freefall sends you the screen after this action, with the user's request, in a moment: take the next step then"
+ACT_NEXT = (
+    "Freefall sends you the screen after this action, with the user's request, in a moment: take the next step then"
+)
 CONTINUE_NOTE = (
     "[Freefall] Your last action ran. {screen} The user's request, in their words: {request!r}{earlier}. "
     "If it is not done, take the next step now with act. If it is done, or you need the user, "
@@ -315,7 +317,9 @@ CANCELLED_RAN = (
     "[Freefall] Your cancelled act call had already run these lines: {lines}. "
     "Check the screen for the line it was on; the lines after it did not run."
 )
-SUPERSEDED = "stopped after {n} of {total} lines: the user said {text!r} while they ran; follow that (the lines in done ran)"
+SUPERSEDED = (
+    "stopped after {n} of {total} lines: the user said {text!r} while they ran; follow that (the lines in done ran)"
+)
 _WORDS = re.compile(r"[^\w\s']+")
 _BACKCHANNEL = {
     "ok", "okay", "k", "yes", "yeah", "yep", "yup", "sure", "right", "alright", "uh", "huh", "uh-huh",
@@ -501,6 +505,7 @@ class LiveAgent:
     # have them too. Session clock times; -1e9 = never.
     last_activity_t = -1e9  # the backend last said the user started talking
     last_ok_act_t = -1e9  # an act line last ran ok
+    _last_stamp = -1e9  # the latest _stamp() handed out
     last_ran: RanBatch | None = None  # the repeat guard's previous act call
     _utterance_closed = ""  # the user's utterance already handled (_utterance_end), normalised
     _instant: tuple | None = None  # (said at, task id, job, verb, text) of the last Live instant command
@@ -533,6 +538,17 @@ class LiveAgent:
     _act_running = False  # an act batch holds the turn (_hold_for_act)
     _act_started_t = -1e9
     _batch_done: dict = {}  # replaced per agent in __init__: running act task -> lines that ran
+
+    def _stamp(self) -> float:
+        """Outskill fix (18 Dec 2026): the time of an event that a "did the
+        user talk since?" check compares (talk, tool call, act). The session
+        clock is time.monotonic(), which on Windows only moves about every
+        15 ms, so two events in a row could share a time and a strict ">" would
+        read them as simultaneous. Each stamp is later than the one before, so
+        the order the events happened in is kept."""
+        now = self.s.clock.now()
+        self._last_stamp = now if now > self._last_stamp else self._last_stamp + 1e-6
+        return self._last_stamp
 
     def __init__(
         self,
@@ -802,7 +818,7 @@ class LiveAgent:
         if ev.kind in ("tool_call", "transcript_out", "audio_out"):
             # Outskill fix (18 Dec 2026): the model is not quiet; a call it
             # makes by itself replaces a pending continue note.
-            self.last_model_t = s.clock.now()
+            self.last_model_t = self._stamp()
             if ev.kind == "tool_call":
                 self.last_call_t = self.last_model_t
                 self._cancel_continue()
@@ -872,7 +888,7 @@ class LiveAgent:
                 # Outskill fix: the user talking again lifts a spoken stop on
                 # every backend (it was duplex only), and starts a new request
                 # for the repeat guard.
-                self.last_activity_t = s.clock.now()
+                self.last_activity_t = self._stamp()
                 self.heard_stop = False
                 self._utterance_closed = ""
                 # Outskill fix (18 Dec 2026): the user's turn leads; a pending
@@ -957,7 +973,7 @@ class LiveAgent:
 
             def ran(t: asyncio.Task) -> None:  # backs the model's "Left is pressed" (_check_claim)
                 if not t.cancelled() and task_id not in getattr(self.s, "stopped", ()):
-                    self.last_ok_act_t = self.s.clock.now()
+                    self.last_ok_act_t = self._stamp()
 
             job.add_done_callback(ran)
 
@@ -1298,7 +1314,7 @@ class LiveAgent:
         # model retry the whole batch and repeat the part that already ran.
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
-        call_t = self.s.clock.now()  # Outskill fix: when the model sent it (repeat guard)
+        call_t = self._stamp()  # Outskill fix: when the model sent it (repeat guard)
         # Outskill fix: the user's words already ran this as an instant command.
         if (answer := await self._instant_answer(list(lines))) is not None:
             return answer
@@ -1348,7 +1364,7 @@ class LiveAgent:
                         out = await self.s.live_act([resolved])
                         status = out[-1] if out else "no result"
                         done.append(status)
-                        self.last_act_t = self.s.clock.now()
+                        self.last_act_t = self._stamp()
                         if act_failed(status):
                             if act_denied(status):
                                 self.denials += 1
@@ -1485,7 +1501,11 @@ class LiveAgent:
             # Outskill fix (18 Dec 2026): the user's own words already reached
             # the delegated job (_heard): not a second time, in other words.
             if self._delegated_id is not None and getattr(s, "current", None) == self._delegated_id:
-                return {"ok": True, "task_id": self._delegated_id, "note": "the running job already has the user's words"}
+                return {
+                    "ok": True,
+                    "task_id": self._delegated_id,
+                    "note": "the running job already has the user's words",
+                }
         if op in ("delegate", "steer") and text.strip() and self._steer_delegate(text.strip()):
             # Outskill fix (18 Dec 2026): a correction (or a second delegate)
             # while the delegated job runs updates that job instead of failing

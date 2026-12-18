@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 
 import pytest
 
@@ -17,6 +18,10 @@ from freefall import datadir
 from freefall.app_notes import AppNotes
 from freefall.clock import SessionClock
 from freefall.telemetry import Telemetry
+
+POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX folder permissions (chmod); on Windows the user profile's access rules apply"
+)
 
 
 def joined(lines: list[str]) -> str:
@@ -74,6 +79,7 @@ def test_a_folder_other_users_can_read_is_reported_as_shared(tmp_path):
     assert "shared" in text and "other users can read it" in text
 
 
+@POSIX_ONLY
 def test_a_folder_that_cannot_be_written_is_reported(tmp_path):
     locked = tmp_path / "data"
     locked.mkdir()
@@ -85,6 +91,7 @@ def test_a_folder_that_cannot_be_written_is_reported(tmp_path):
     assert "not writable" in text
 
 
+@POSIX_ONLY
 def test_reporting_writes_nothing(tmp_path):
     AppNotes.in_data_dir(tmp_path).add("Mail", "sign with Best, Sam")
     before = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}

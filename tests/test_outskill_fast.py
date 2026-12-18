@@ -6,7 +6,11 @@ from freefall.brain.prompt import system_prompt
 from freefall.commands import NORM1000, PIXELS, model_space
 from freefall.config import Config
 
-from test_providers import FRAME, collect, mock, sse  # noqa: F401  (mock is a fixture)
+import test_providers
+from test_providers import collect, sse
+
+# The shared HTTP mock fixture from test_providers, made available to this module's tests.
+mock = test_providers.mock
 
 
 def text_reply(text):
@@ -58,10 +62,12 @@ def test_other_openai_compatible_servers_unchanged(mock, monkeypatch):
 
 def test_claude_haiku_5_thinking_off(mock, monkeypatch):
     seen = mock(
-        lambda r: sse([
-            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "press left\n"}},
-            {"type": "message_stop"},
-        ])
+        lambda r: sse(
+            [
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "press left\n"}},
+                {"type": "message_stop"},
+            ]
+        )
     )
     monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
     from freefall.providers import get_provider
@@ -72,10 +78,12 @@ def test_claude_haiku_5_thinking_off(mock, monkeypatch):
 
 def test_other_claude_models_keep_their_default(mock, monkeypatch):
     seen = mock(
-        lambda r: sse([
-            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "press left\n"}},
-            {"type": "message_stop"},
-        ])
+        lambda r: sse(
+            [
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "press left\n"}},
+                {"type": "message_stop"},
+            ]
+        )
     )
     monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
     from freefall.providers import get_provider
@@ -89,7 +97,10 @@ def test_keyboard_game_tip_only_for_keyboard_games():
     from freefall.types import Frame
 
     frame = Frame(b"jpg", 1280, 720, 0.0)
-    ctx = lambda task: build_context(task=task, frame=frame, turn=1, max_turns=200, held="none", confirmed=[], feedback=[])
+
+    def ctx(task):
+        return build_context(task=task, frame=frame, turn=1, max_turns=200, held="none", confirmed=[], feedback=[])
+
     assert KEYBOARD_GAME_TIP in ctx("Play 2048 by yourself as fast as you can")
     assert KEYBOARD_GAME_TIP not in ctx("Open the email from Priya about the Claude renewal")
     assert "arrow-key presses" not in system_prompt("pixels")  # the system prompt is unchanged
@@ -126,7 +137,10 @@ def test_gmail_draft_tip_only_for_gmail_writing_tasks():
     from freefall.types import Frame
 
     frame = Frame(b"jpg", 1280, 720, 0.0)
-    ctx = lambda task: build_context(task=task, frame=frame, turn=1, max_turns=200, held="none", confirmed=[], feedback=[])
+
+    def ctx(task):
+        return build_context(task=task, frame=frame, turn=1, max_turns=200, held="none", confirmed=[], feedback=[])
+
     assert GMAIL_DRAFT_TIP in ctx("Open Gmail and write an email to marketing about the Claude renewal")
     assert GMAIL_DRAFT_TIP not in ctx("Open the email from Priya in Gmail")
     assert GMAIL_DRAFT_TIP not in ctx("Play 2048 by yourself")

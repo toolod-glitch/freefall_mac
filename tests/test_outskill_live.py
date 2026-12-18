@@ -241,7 +241,7 @@ def test_same_action_compares_targets_and_points():
     [
         ("click @Rahul Verma", 'click @"Rahul Verma"'),
         ("click @Rahul Verma.", 'click @"Rahul Verma"'),
-        ("click @Priya's renewal email", "click @\"Priya's renewal email\""),
+        ("click @Priya's renewal email", 'click @"Priya\'s renewal email"'),
         ("double @Inbox", 'double @"Inbox"'),
         ("move @Search button", 'move @"Search button"'),
         ("scroll @message list 0 5", 'scroll @"message list" 0 5'),
@@ -718,7 +718,9 @@ def test_an_act_of_another_kind_waits_for_the_instant_command_instead_of_finding
         s.live_act = live_act
         try:
             await _said(a, "scroll down")
-            await a._on_event(LiveEvent("tool_call", call_id="c1", name="act", args={"lines": ['click @"second result"']}))
+            await a._on_event(
+                LiveEvent("tool_call", call_id="c1", name="act", args={"lines": ['click @"second result"']})
+            )
             await _settle()
             waiting = list(ran)
             release.set()

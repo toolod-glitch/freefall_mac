@@ -161,8 +161,8 @@ def test_the_agents_own_voice_in_the_mic_goes_to_the_model_as_silence():
     async def run():
         s, a, *_ = await _live(speak=True)
         try:
-            quiet = (b"\x10\x02" * 2400)  # about 0.016 RMS: the voice from the speakers
-            loud = (b"\x00\x30" * 2400)  # about 0.37 RMS: someone at the mic
+            quiet = b"\x10\x02" * 2400  # about 0.016 RMS: the voice from the speakers
+            loud = b"\x00\x30" * 2400  # about 0.37 RMS: someone at the mic
             a.playing_until = s.clock.now() + 2.0
             gated = await a._echo_gate(quiet)
             passed = await a._echo_gate(loud)
@@ -549,7 +549,9 @@ def test_a_call_the_server_cancels_mid_batch_tells_the_model_what_already_ran():
         s, a, ran, notes, _ = await _live(act_delay=0.2)
         try:
             await a._on_event(
-                LiveEvent("tool_call", call_id="c1", name="act", args={"lines": ["press left", "press down", "press up"]})
+                LiveEvent(
+                    "tool_call", call_id="c1", name="act", args={"lines": ["press left", "press down", "press up"]}
+                )
             )
             await _until(lambda: len(ran) == 2)
             await a._on_event(LiveEvent("tool_cancel", args={"ids": ["c1"]}))

@@ -21,7 +21,6 @@ from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
 
 
-
 def open_line(cmd) -> str:
     """Outskill fix (18 Dec 2026): models write `open "play2048.co"`; the app then looks for an app
     of that name and the task stops (open_not_found). Send a bare web address with a real
@@ -32,10 +31,12 @@ def open_line(cmd) -> str:
     text = (cmd.args or {}).get("text", "")
     from ..commands import quote
     from ..open_links import instant_link, link_error
+
     link = instant_link(text) if isinstance(text, str) and text else None
     if link and link.startswith("https://") and link != text and not link_error(link):
         return "open " + quote(link)
     return cmd.raw
+
 
 def target(cmd, frame):
     if cmd.verb in ELEMENT_REF_VERBS:

@@ -58,6 +58,8 @@ FAST_SETTLE_S = 0.6
 def settle_for(configured: float, speed: str) -> float:
     """The wait after an action for this session's speed."""
     return min(configured, FAST_SETTLE_S) if speed == "fast" else configured
+
+
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
